@@ -1,28 +1,25 @@
+import { DecorTray } from "./FloorPlan/DecorTray";
+import { library, decorKey, itemType } from "./FloorPlan/decorLibrary";
+import { useLayoutUndo } from "./FloorPlan/useLayoutUndo";
+import "./FloorPlan/studio.css";
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import toast from "react-hot-toast";
 import { useEventContext } from "../../../context/EventContext";
 import { useAuth } from "../../../api/hooks/useAuth";
 import { useTablesApi, useDeleteTable } from "../../../api/hooks/useTablesApi";
-import {
-  useGuestsApi,
-  useAssignGuestToTable,
-  useUnassignGuestFromTable,
-  useAutoAssignGuests,
-} from "../../../api/hooks/useGuestsApi";
+import { useGuestsApi, useAssignGuestToTable, useUnassignGuestFromTable } from "../../../api/hooks/useGuestsApi";
 import { useGetFloorPlan, useSaveFloorPlan } from "../../../api/hooks/useFloorPlanApi";
 import { useFloorPlanState } from "./useFloorPlanState";
-import type { FloorItem, FloorItemType } from "./useFloorPlanState";
+import type { FloorItem } from "./useFloorPlanState";
 import { FloorCanvas } from "./FloorPlan/FloorCanvas";
 import { FloorGuestPanel } from "./FloorPlan/FloorGuestPanel";
 import { Spinner } from "../../atoms/Spinner";
 import { Button } from "../../atoms/Button";
-import { StatsCard } from "../../atoms/StatsCard";
 import { TableFormModal } from "../../molecules/TableFormModal";
 import { DeleteConfirmationModal } from "../../molecules/DeleteConfirmationModal";
 import { NoEventsState } from "../../molecules/NoEventsState";
 import { PageLoader } from "../../atoms/PageLoader";
-import { CollectionIcon, UserGroupIcon, UserIcon } from "@heroicons/react/solid";
 import { isDemoActive, DemoGate } from "../../../demo";
 
 let idCounter = 0;
@@ -30,31 +27,46 @@ function uid() {
   return `fp-${Date.now()}-${++idCounter}`;
 }
 
-type ToolMode = "select" | "round" | "rect" | "square" | "deco" | "stage" | "danceFloor" | "wall" | "pillar" | "walkway";
-
-const DECO_EMOJIS: { emoji: string; label: string }[] = [
-  { emoji: "💡", label: "Pendant light" },
-  { emoji: "🌷", label: "Tulip" },
-  { emoji: "🌴", label: "Palm" },
-  { emoji: "🎈", label: "Balloon" },
-  { emoji: "🎊", label: "Confetti ball" },
-];
+type ToolMode =
+  | "select"
+  | "round"
+  | "rect"
+  | "square"
+  | "deco"
+  | "stage"
+  | "danceFloor"
+  | "wall"
+  | "pillar"
+  | "walkway";
 
 export default function FloorPlanPage() {
+  const { eventId, eventsLoading } = useEventContext();
+  const { userRole } = useAuth();
+  const plan = useGetFloorPlan(eventId ?? "");
+  if (eventsLoading || plan.isLoading) return <PageLoader message="Loading..." />;
+  if (!eventId)
+    return (
+      <NoEventsState
+        title="No Event Selected"
+        message="Select or create an event to start designing your floor plan."
+      />
+    );
+  if (!plan.isSuccess) return <button onClick={() => plan.refetch()}>Could not load the floor plan. Try again</button>;
+  return <FloorPlanEditor key={eventId + "-" + userRole} initialItems={plan.data} eventId={eventId} />;
+}
+function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[]; eventId: string }) {
   const { userRole } = useAuth();
   const isReadOnly = userRole === 6;
-  const { eventId, eventsLoading } = useEventContext();
   const { data: tables = [], isLoading: tablesLoading } = useTablesApi(eventId ?? "");
   const { data: guests = [], isLoading: guestsLoading } = useGuestsApi(eventId ?? "");
-  const { data: apiFloorItems = [], isLoading: floorPlanLoading, isSuccess: floorPlanLoaded } = useGetFloorPlan(eventId ?? "");
   const saveFloorPlan = useSaveFloorPlan(eventId ?? "");
   const assignGuest = useAssignGuestToTable(eventId ?? "");
   const unassignGuest = useUnassignGuestFromTable(eventId ?? "");
-  const autoAssign = useAutoAssignGuests(eventId ?? "");
   const deleteTable = useDeleteTable(eventId ?? "");
 
   const {
     floorItems,
+    setFloorItems,
     addItem,
     updateItem,
     removeItem,
@@ -62,8 +74,9 @@ export default function FloorPlanPage() {
     syncTables,
     changeTableShape,
     standardizeTables,
-  } = useFloorPlanState(eventId ?? "", apiFloorItems, floorPlanLoaded);
+  } = useFloorPlanState(initialItems);
 
+  const { undo, canUndo } = useLayoutUndo(eventId, floorItems, setFloorItems);
   const [zoom, setZoom] = useState(1);
   const [panX, setPanX] = useState(0);
   const [panY, setPanY] = useState(0);
@@ -76,6 +89,16 @@ export default function FloorPlanPage() {
   const [toolMode, setToolMode] = useState<ToolMode>("select");
   const [showTableModal, setShowTableModal] = useState(false);
   const [editTableId, setEditTableId] = useState<string | null>(null);
+  const [pick, setPick] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pick) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPick(null);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [pick]);
+  const [overview, setOverview] = useState(false);
   const [showGuestPanel, setShowGuestPanel] = useState(false);
   const [draggedGuest, setDraggedGuest] = useState<{ id: string; pax: number } | null>(null);
 
@@ -108,7 +131,7 @@ export default function FloorPlanPage() {
     { icon: "⌕", text: "Scroll to zoom in/out; drag the minimap in the bottom-right to navigate" },
   ];
   const [tipIndex, setTipIndex] = useState(0);
-  const [tipsVisible, setTipsVisible] = useState(true);
+  const [tipsVisible, setTipsVisible] = useState(false);
   const [tipFading, setTipFading] = useState(false);
 
   const changeTip = useCallback((next: number) => {
@@ -133,10 +156,6 @@ export default function FloorPlanPage() {
   const standardizeBtnRef = useRef<HTMLButtonElement | null>(null);
   const [standardizeAnchor, setStandardizeAnchor] = useState<{ top: number; left: number } | null>(null);
 
-  const [decoPickerOpen, setDecoPickerOpen] = useState(false);
-  const [pendingDecoEmoji, setPendingDecoEmoji] = useState<string | null>(null);
-  const decoWrapperRef = useRef<HTMLDivElement | null>(null);
-
   const openStandardize = useCallback(() => {
     const r = standardizeBtnRef.current?.getBoundingClientRect();
     if (r) {
@@ -145,61 +164,25 @@ export default function FloorPlanPage() {
     setStandardizeOpen(true);
   }, []);
 
-  const DECO_DEFAULTS: Record<string, { w: number; h: number }> = {
-    stage: { w: 280, h: 50 },
-    danceFloor: { w: 180, h: 160 },
-    pillar: { w: 45, h: 45 },
-    wall: { w: 80, h: 40 },
-    walkway: { w: 200, h: 40 },
-    deco: { w: 50, h: 70 },
-  };
-
-  const DECO_ICONS: Record<string, string> = {
-    stage: "🎭", danceFloor: "💃", wall: "🧱", pillar: "🔘", walkway: "—",
-  };
-
-  const activateDecoTool = useCallback((type: FloorItemType) => {
-    setToolMode(type as ToolMode);
-    const icon = DECO_ICONS[type] ?? "📍";
-    const name = type === "danceFloor" ? "Dance floor" : type.charAt(0).toUpperCase() + type.slice(1);
-    toast(`Click canvas to place ${name}`, { icon });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const handleDecoEmojiSelect = useCallback((emoji: string) => {
-    setPendingDecoEmoji(emoji);
-    setDecoPickerOpen(false);
-    setToolMode("deco");
-    toast(`Click canvas to place ${emoji}`, { icon: "📍" });
-  }, []);
-
-  useEffect(() => {
-    if (!decoPickerOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (decoWrapperRef.current && !decoWrapperRef.current.contains(e.target as Node)) {
-        setDecoPickerOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [decoPickerOpen]);
-
-  const snapSize = 40;
+  const snapSize = 10;
 
   const pendingPlacement = React.useRef<{ x: number; y: number; shape: string } | null>(null);
   const pendingShape = React.useRef<string | null>(null);
   const pendingTablePos = React.useRef<{ x: number; y: number } | null>(null);
 
-  // Sync API tables into floor items. Wait for floor plan to settle first so the
-  // hook's init (setFloorItems(apiFloorItems)) doesn't overwrite what we just synced.
+  // Add missing tables without moving existing ones.
   useEffect(() => {
-    if (!floorPlanLoading && tables.length > 0) {
+    if (tables.length > 0) {
       const shape = pendingShape.current || "round";
-      syncTables(tables.map((t) => ({ id: t.id, capacity: t.capacity || 8 })), shape, pendingTablePos.current);
+      syncTables(
+        tables.map((t) => ({ id: t.id, capacity: t.capacity || 8 })),
+        shape,
+        pendingTablePos.current,
+      );
       pendingShape.current = null;
       pendingTablePos.current = null;
     }
-  }, [tables, syncTables, floorPlanLoading]);
+  }, [tables, syncTables]);
 
   const handlePanChange = useCallback((x: number, y: number) => {
     setPanX(x);
@@ -208,34 +191,37 @@ export default function FloorPlanPage() {
 
   const handleMoveItem = useCallback(
     (id: string, x: number, y: number) => {
-      updateItem(id, { x, y });
+      if (!floorItems.find((t) => t.id === id)?.meta?.pinned) updateItem(id, { x, y });
     },
-    [updateItem]
+    [updateItem, floorItems],
   );
 
   const handleResizeItem = useCallback(
     (id: string, w: number, h: number) => {
       updateItem(id, { width: w, height: h });
     },
-    [updateItem]
+    [updateItem],
   );
 
-  const handleSelect = useCallback((id: string | null, addToSelection?: boolean) => {
-    if (id === null) {
-      setSelectedIds(new Set());
-      return;
-    }
-    if (addToSelection || multiPickMode) {
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        return next;
-      });
-    } else {
-      setSelectedIds(new Set([id]));
-    }
-  }, [multiPickMode]);
+  const handleSelect = useCallback(
+    (id: string | null, addToSelection?: boolean) => {
+      if (id === null) {
+        setSelectedIds(new Set());
+        return;
+      }
+      if (addToSelection || multiPickMode) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+      } else {
+        setSelectedIds(new Set([id]));
+      }
+    },
+    [multiPickMode],
+  );
 
   const handleGroupDragStart = useCallback(() => {
     const snaps = new Map<string, { x: number; y: number }>();
@@ -249,13 +235,13 @@ export default function FloorPlanPage() {
   const handleGroupDragMove = useCallback(
     (dx: number, dy: number) => {
       groupDragSnapshots.current.forEach((snap, id) => {
-        updateItem(id, { x: snap.x + dx, y: snap.y + dy });
+        if (!floorItems.find((t) => t.id === id)?.meta?.pinned) updateItem(id, { x: snap.x + dx, y: snap.y + dy });
       });
     },
-    [updateItem]
+    [updateItem, floorItems],
   );
 
-  const handleDeleteSelected = useCallback(() => {
+  const handleDeleteSelected = () => {
     if (selectedIds.size === 0) return;
     const ids = [...selectedIds];
     if (ids.length === 1) {
@@ -276,9 +262,9 @@ export default function FloorPlanPage() {
       if (nonTables.length > 0) toast.success(`${nonTables.length} item${nonTables.length > 1 ? "s" : ""} removed`);
       if (tableCount > 0) toast.error(`${tableCount} table${tableCount > 1 ? "s" : ""} must be deleted individually`);
     }
-  }, [selectedIds, floorItems, removeItem]);
+  };
 
-  const confirmDeleteTable = useCallback(() => {
+  const confirmDeleteTable = () => {
     if (!pendingDeleteId) return;
     const id = pendingDeleteId;
     deleteTable.mutate(id, {
@@ -293,7 +279,7 @@ export default function FloorPlanPage() {
         setPendingDeleteId(null);
       },
     });
-  }, [pendingDeleteId, deleteTable, removeItem]);
+  };
 
   const handleDoubleClickTable = useCallback((id: string) => {
     setEditTableId(id);
@@ -317,29 +303,32 @@ export default function FloorPlanPage() {
       setToolMode(shape);
       toast(`Click on canvas to place ${shape} table`, { icon: "📍" });
     },
-    [selectedId, floorItems, changeTableShape]
+    [selectedId, floorItems, changeTableShape],
   );
 
-  const handleSeatClick = useCallback(
-    (tableId: string, seatIndex: number, guestId: string | null, anchorX: number, anchorY: number) => {
-      if (guestId) {
-        const g = guests.find((x) => x.id === guestId);
-        if (!g) return;
-        setOccupiedMenu({
-          tableId,
-          guestId,
-          guestName: g.name,
-          guestPax: g.pax ?? 1,
-          guestFlag: g.flag,
-          anchorX,
-          anchorY,
-        });
-      } else {
-        setSeatPopover({ tableId, seatIndex, anchorX, anchorY });
-      }
-    },
-    [guests]
-  );
+  const handleSeatClick = (
+    tableId: string,
+    seatIndex: number,
+    guestId: string | null,
+    anchorX: number,
+    anchorY: number,
+  ) => {
+    if (guestId) {
+      const g = guests.find((x) => x.id === guestId);
+      if (!g) return;
+      setOccupiedMenu({
+        tableId,
+        guestId,
+        guestName: g.name,
+        guestPax: g.pax ?? 1,
+        guestFlag: g.flag,
+        anchorX,
+        anchorY,
+      });
+    } else {
+      setSeatPopover({ tableId, seatIndex, anchorX, anchorY });
+    }
+  };
 
   const unassignWithUndo = useCallback(
     (guestId: string, previousTableId: string, guestName: string) => {
@@ -357,7 +346,7 @@ export default function FloorPlanPage() {
                       {
                         onSuccess: () => toast.success("Undone"),
                         onError: () => toast.error("Could not undo"),
-                      }
+                      },
                     );
                     toast.dismiss(t.id);
                   }}
@@ -369,156 +358,85 @@ export default function FloorPlanPage() {
             {
               duration: 6000,
               style: { background: "#1f2937", color: "#fff" },
-            }
+            },
           );
         },
         onError: () => toast.error("Failed to unassign guest"),
       });
     },
-    [unassignGuest, assignGuest]
+    [unassignGuest, assignGuest],
   );
 
-  const handlePopoverAssign = useCallback(
-    (guestId: string) => {
-      if (!seatPopover) return;
-      assignGuest.mutate(
-        { guestId, tableId: seatPopover.tableId },
-        {
-          onSuccess: () => toast.success("Guest assigned"),
-          onError: () => toast.error("Failed to assign guest"),
-        }
-      );
-      setSeatPopover(null);
+  const lastMove = useRef(0);
+  useEffect(
+    () => () => {
+      lastMove.current = -1;
+      toast.dismiss("seat-move");
     },
-    [seatPopover, assignGuest]
+    [],
   );
-
   const handleDropGuest = useCallback(
     (tableId: string, guestId: string) => {
+      if (isReadOnly) return;
       const guest = guests.find((g) => g.id === guestId);
       if (!guest) return;
+      const dest = tables.find((t) => t.id === tableId);
+      if (
+        !dest ||
+        guests.filter((p) => p.tableId === tableId && p.id !== guestId).reduce((a, b) => a + (b.pax || 1), 0) +
+          (guest.pax || 1) >
+          dest.capacity
+      ) {
+        setDraggedGuest(null);
+        toast.error("Not enough seats for this party");
+        return;
+      }
       const previousTableId = guest.tableId ?? null;
       if (previousTableId === tableId) {
         setDraggedGuest(null);
         return;
       }
+      const move = ++lastMove.current;
       assignGuest.mutate(
         { guestId, tableId },
         {
           onSuccess: () => {
-            if (previousTableId) {
-              toast.success(`Reassigned ${guest.name}`);
-            } else {
-              toast.success(`${guest.name} assigned`);
-            }
+            if (move !== lastMove.current) return;
+            toast(
+              (t) => (
+                <div className="flex items-center gap-3">
+                  {guest.name} → {dest.name}
+                  <button
+                    className="underline font-semibold"
+                    onClick={() => {
+                      toast.dismiss(t.id);
+                      if (move !== lastMove.current) return toast.error("The seating has changed");
+                      lastMove.current++;
+                      const opts = {
+                        onSuccess: () => {
+                          toast.success("Move undone");
+                        },
+                        onError: () => {
+                          toast.error("Could not undo this move");
+                        },
+                      };
+                      if (previousTableId) assignGuest.mutate({ guestId, tableId: previousTableId }, opts);
+                      else unassignGuest.mutate(guestId, opts);
+                    }}
+                  >
+                    Undo
+                  </button>
+                </div>
+              ),
+              { duration: 6000, id: "seat-move" },
+            );
           },
           onError: () => toast.error("Failed to assign guest"),
-        }
+        },
       );
       setDraggedGuest(null);
     },
-    [assignGuest, guests]
-  );
-
-  const handleAutoAssign = useCallback(() => {
-    const snapshot = guests.map((g) => ({ id: g.id, tableId: g.tableId ?? null }));
-    autoAssign.mutate(undefined, {
-      onSuccess: (res) => {
-        const d = res?.data;
-        const message = d
-          ? `Auto-assign complete: ${d.assignedCount} assigned, ${d.skippedCount} skipped`
-          : "Auto-assign complete";
-        toast(
-          (t) => (
-            <div className="flex items-center gap-3">
-              <span className="text-sm">{message}</span>
-              <button
-                className="text-xs font-semibold text-primary hover:text-button underline"
-                onClick={() => {
-                  toast.dismiss(t.id);
-                  restoreSnapshot(snapshot);
-                }}
-              >
-                Undo
-              </button>
-            </div>
-          ),
-          {
-            duration: 8000,
-            style: { background: "#1f2937", color: "#fff" },
-          }
-        );
-      },
-      onError: () => toast.error("Auto-assign failed"),
-    });
-  }, [autoAssign, guests]);
-
-  const restoreSnapshot = useCallback(
-    async (snapshot: { id: string; tableId: string | null }[]) => {
-      const pending = toast.loading("Restoring previous assignments...");
-      try {
-        for (const snap of snapshot) {
-          if (snap.tableId === null) {
-            await new Promise<void>((resolve, reject) =>
-              unassignGuest.mutate(snap.id, {
-                onSuccess: () => resolve(),
-                onError: () => reject(),
-              })
-            );
-          } else {
-            await new Promise<void>((resolve, reject) =>
-              assignGuest.mutate(
-                { guestId: snap.id, tableId: snap.tableId! },
-                {
-                  onSuccess: () => resolve(),
-                  onError: () => reject(),
-                }
-              )
-            );
-          }
-        }
-        toast.success("Previous assignments restored", { id: pending });
-      } catch {
-        toast.error("Some assignments could not be restored", { id: pending });
-      }
-    },
-    [assignGuest, unassignGuest]
-  );
-
-  const handleAddDecoration = useCallback(
-    (type: FloorItemType) => {
-      const defaults: Record<string, { w: number; h: number }> = {
-        stage: { w: 280, h: 50 },
-        danceFloor: { w: 180, h: 160 },
-        pillar: { w: 45, h: 45 },
-        wall: { w: 80, h: 40 },
-        walkway: { w: 200, h: 40 },
-        deco: { w: 50, h: 70 },
-      };
-      const d = defaults[type] ?? { w: 100, h: 100 };
-      // Drop the new item at the current viewport center in world coords, so it lands
-      // wherever the user is currently looking, not the canvas origin.
-      const container = document.querySelector(".floor-canvas") as HTMLElement | null;
-      const cw = container?.clientWidth ?? 800;
-      const ch = container?.clientHeight ?? 500;
-      const centerWorldX = (cw / 2 - panX) / zoom;
-      const centerWorldY = (ch / 2 - panY) / zoom;
-      const jitter = 30;
-      addItem({
-        id: uid(),
-        type,
-        x: centerWorldX - d.w / 2 + (Math.random() - 0.5) * jitter,
-        y: centerWorldY - d.h / 2 + (Math.random() - 0.5) * jitter,
-        width: d.w,
-        height: d.h,
-      });
-      const typeLabel: Record<string, string> = {
-        danceFloor: "Dance floor",
-        deco: "Decoration",
-      };
-      toast.success(`${typeLabel[type] ?? (type.charAt(0).toUpperCase() + type.slice(1))} added`);
-    },
-    [addItem, panX, panY, zoom]
+    [assignGuest, unassignGuest, guests, tables, isReadOnly],
   );
 
   const rotateSelected = useCallback(() => {
@@ -529,34 +447,14 @@ export default function FloorPlanPage() {
     updateItem(selectedId, { rotation: next });
   }, [selectedId, floorItems, updateItem]);
 
-  const TABLE_MODES = new Set<ToolMode>(["round", "rect", "square"]);
-
   const handleCanvasClick = useCallback(
     (x: number, y: number) => {
       if (toolMode === "select") return;
-      if (!TABLE_MODES.has(toolMode)) {
-        const d = DECO_DEFAULTS[toolMode] ?? { w: 100, h: 100 };
-        addItem({
-          id: uid(),
-          type: toolMode as FloorItemType,
-          x: x - d.w / 2,
-          y: y - d.h / 2,
-          width: d.w,
-          height: d.h,
-          ...(toolMode === "deco" ? { meta: { emoji: pendingDecoEmoji ?? "🌸" } } : {}),
-        });
-        const typeLabel: Record<string, string> = { danceFloor: "Dance floor", deco: "Decoration" };
-        toast.success(`${typeLabel[toolMode] ?? (toolMode.charAt(0).toUpperCase() + toolMode.slice(1))} placed`);
-        setToolMode("select");
-        if (toolMode === "deco") setPendingDecoEmoji(null);
-        return;
-      }
       pendingPlacement.current = { x, y, shape: toolMode };
       setEditTableId(null);
       setShowTableModal(true);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [toolMode, addItem, pendingDecoEmoji]
+    [toolMode],
   );
 
   // Fires only on a successful create (not on cancel), so the click position is
@@ -596,8 +494,7 @@ export default function FloorPlanPage() {
   }, [demo, saveFloorPlan, floorItems]);
 
   const fitToItems = useCallback((items: FloorItem[]) => {
-    const tablesOnly = items.filter((i) => i.type === "table");
-    const toFit = tablesOnly.length > 0 ? tablesOnly : items;
+    const toFit = items;
     if (toFit.length === 0) {
       setZoom(1);
       setPanX(0);
@@ -608,7 +505,7 @@ export default function FloorPlanPage() {
     const minY = Math.min(...toFit.map((i) => i.y));
     const maxX = Math.max(...toFit.map((i) => i.x + i.width));
     const maxY = Math.max(...toFit.map((i) => i.y + i.height));
-    const padding = 100;
+    const padding = 72;
     const bboxW = maxX - minX + padding * 2;
     const bboxH = maxY - minY + padding * 2;
     const container = document.querySelector(".floor-canvas") as HTMLElement | null;
@@ -624,17 +521,33 @@ export default function FloorPlanPage() {
   }, []);
 
   const pendingFitRef = useRef(true);
+  const adjustZoom = (d: number) => {
+    const c = document.querySelector(".floor-canvas")!,
+      x = c.clientWidth / 2,
+      y = c.clientHeight / 2,
+      z = Math.max(0.3, Math.min(2, zoom + d));
+    setPanX(x - ((x - panX) * z) / zoom);
+    setPanY(y - ((y - panY) * z) / zoom);
+    setZoom(z);
+  };
   useEffect(() => {
     pendingFitRef.current = true;
   }, [eventId]);
   useEffect(() => {
     if (pendingFitRef.current && floorItems.length > 0) {
-      pendingFitRef.current = false;
-      const raf = requestAnimationFrame(() => fitToItems(floorItems));
-      return () => cancelAnimationFrame(raf);
+      const raf = setTimeout(() => {
+        pendingFitRef.current = false;
+        fitToItems(floorItems);
+      }, 45);
+      return () => clearTimeout(raf);
     }
   }, [floorItems, fitToItems]);
 
+  useEffect(() => {
+    const f = () => fitToItems(floorItems);
+    window.addEventListener("resize", f);
+    return () => window.removeEventListener("resize", f);
+  }, [floorItems, fitToItems]);
   const handleResetView = useCallback(() => {
     fitToItems(floorItems);
   }, [fitToItems, floorItems]);
@@ -661,12 +574,8 @@ export default function FloorPlanPage() {
   }, [standardizeTables, autoArrange, tables, stdShape, stdSizeMode]);
 
   const stats = useMemo(() => {
-    const seatedPax = guests
-      .filter((g) => g.tableId)
-      .reduce((s, g) => s + (g.pax ?? 1), 0);
-    const unassignedPax = guests
-      .filter((g) => !g.tableId)
-      .reduce((s, g) => s + (g.pax ?? 1), 0);
+    const seatedPax = guests.filter((g) => g.tableId).reduce((s, g) => s + (g.pax ?? 1), 0);
+    const unassignedPax = guests.filter((g) => !g.tableId).reduce((s, g) => s + (g.pax ?? 1), 0);
     const totalCapacity = tables.reduce((s, t) => s + (t.capacity || 0), 0);
     return { seatedPax, unassignedPax, totalCapacity };
   }, [guests, tables]);
@@ -677,11 +586,6 @@ export default function FloorPlanPage() {
   const selectedItem = selectedId ? floorItems.find((i) => i.id === selectedId) : null;
   const selectedTable = selectedItem?.type === "table" ? tables.find((t) => t.id === selectedId) : null;
   const selectedShape = selectedItem?.type === "table" ? (selectedItem.meta?.shape as string) || "round" : null;
-
-  if (eventsLoading) return <PageLoader message="Loading..." />;
-  if (!eventId) {
-    return <NoEventsState title="No Event Selected" message="Select or create an event to start designing your floor plan." />;
-  }
 
   const toolBtn = (active: boolean) =>
     `p-1.5 rounded-md transition-all ${
@@ -694,9 +598,16 @@ export default function FloorPlanPage() {
     "p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 transition";
 
   return (
-    <div className="flex flex-col h-full overflow-hidden">
-      <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-2 flex-wrap">
-        <h1 className="text-3xl font-display font-semibold text-primary">Floor Plan</h1>
+    <div className="fp-studio flex flex-col h-full overflow-hidden">
+      <div className="fp-header flex items-center justify-between gap-3 px-5 pt-4 pb-2 flex-wrap">
+        <h1 className="text-2xl font-display font-semibold text-primary">Floor Plan</h1>
+        <div className="numbers">
+          <b>{tables.length}</b> tables <i />{" "}
+          <b>
+            {stats.seatedPax}/{stats.totalCapacity}
+          </b>{" "}
+          seated (pax) <i /> <b>{stats.unassignedPax}</b> unassigned (pax)
+        </div>
         {!isReadOnly && (
           <div data-tour="floorplan-actions" className="flex flex-wrap items-center gap-2">
             <Button
@@ -706,28 +617,43 @@ export default function FloorPlanPage() {
               loading={saveFloorPlan.isPending}
             >
               {!saveFloorPlan.isPending && (
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4 mr-1.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0z" />
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2}
+                  stroke="currentColor"
+                  className="h-4 w-4 mr-1.5"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M17.593 3.322c1.1.128 1.907 1.077 1.907 2.185V21L12 17.25 4.5 21V5.507c0-1.108.806-2.057 1.907-2.185a48.507 48.507 0 0111.186 0z"
+                  />
                 </svg>
               )}
               {saveFloorPlan.isPending ? "Saving..." : "Save Layout"}
             </Button>
-            <Button onClick={() => { setEditTableId(null); setShowTableModal(true); }}>
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="h-4 w-4 mr-1.5">
+            <Button
+              onClick={() => {
+                setEditTableId(null);
+                setShowTableModal(true);
+              }}
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2.5}
+                stroke="currentColor"
+                className="h-4 w-4 mr-1.5"
+              >
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
               </svg>
               New Table
             </Button>
           </div>
         )}
-      </div>
-
-      <div className="px-5 pb-2">
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-          <StatsCard size="sm" variant="primary" label="Tables" value={tables.length} icon={<CollectionIcon className="w-4 h-4" />} />
-          <StatsCard size="sm" variant="success" label="Seated (pax)" value={`${stats.seatedPax}/${stats.totalCapacity}`} icon={<UserGroupIcon className="w-4 h-4" />} />
-          <StatsCard size="sm" variant="warning" label="Unassigned (pax)" value={stats.unassignedPax} icon={<UserIcon className="w-4 h-4" />} />
-        </div>
       </div>
 
       {tipsVisible && (
@@ -748,7 +674,14 @@ export default function FloorPlanPage() {
                 className="p-0.5 rounded text-primary/50 hover:text-primary transition"
                 title="Previous tip"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="h-3 w-3">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2.5}
+                  stroke="currentColor"
+                  className="h-3 w-3"
+                >
                   <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
                 </svg>
               </button>
@@ -760,7 +693,14 @@ export default function FloorPlanPage() {
                 className="p-0.5 rounded text-primary/50 hover:text-primary transition"
                 title="Next tip"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="h-3 w-3">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2.5}
+                  stroke="currentColor"
+                  className="h-3 w-3"
+                >
                   <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
                 </svg>
               </button>
@@ -769,7 +709,14 @@ export default function FloorPlanPage() {
                 className="ml-1 p-0.5 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition"
                 title="Dismiss tips"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="h-3 w-3">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2.5}
+                  stroke="currentColor"
+                  className="h-3 w-3"
+                >
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
@@ -778,61 +725,72 @@ export default function FloorPlanPage() {
         </div>
       )}
 
-      <div className="flex items-center gap-2 px-5 py-1.5 overflow-x-auto overflow-y-visible">
+      <div className="toolrow flex items-center gap-2 px-5 py-1.5 overflow-x-auto overflow-y-visible">
         {!isReadOnly && (
           <>
-            <div data-tour="floorplan-toolbar" className="flex items-center gap-0.5 p-0.5 rounded-lg bg-gray-100/80 dark:bg-slate-800/80 border border-gray-200/60 dark:border-gray-700/60 flex-shrink-0">
-              <button onClick={() => handleShapeTool("round")} className={toolBtn(toolMode === "round")} title="Round table">
-                <div className={`w-4 h-4 rounded-full border-2 ${toolMode === "round" ? "border-white/60" : "border-primary/60"}`} />
+            <div
+              data-tour="floorplan-toolbar"
+              className="flex items-center gap-0.5 p-0.5 rounded-lg bg-gray-100/80 dark:bg-slate-800/80 border border-gray-200/60 dark:border-gray-700/60 flex-shrink-0"
+            >
+              <button
+                onClick={() => handleShapeTool("round")}
+                className={toolBtn(toolMode === "round")}
+                title="Round table"
+              >
+                <div
+                  className={`w-4 h-4 rounded-full border-2 ${toolMode === "round" ? "border-white/60" : "border-primary/60"}`}
+                />
               </button>
-              <button onClick={() => handleShapeTool("rect")} className={toolBtn(toolMode === "rect")} title="Long table">
-                <div className={`w-6 h-3.5 rounded-sm border-2 ${toolMode === "rect" ? "border-white/60" : "border-secondary/60"}`} />
+              <button
+                onClick={() => handleShapeTool("rect")}
+                className={toolBtn(toolMode === "rect")}
+                title="Long table"
+              >
+                <div
+                  className={`w-6 h-3.5 rounded-sm border-2 ${toolMode === "rect" ? "border-white/60" : "border-secondary/60"}`}
+                />
               </button>
-              <button onClick={() => handleShapeTool("square")} className={toolBtn(toolMode === "square")} title="Square table">
-                <div className={`w-4 h-4 rounded-sm border-2 ${toolMode === "square" ? "border-white/60" : "border-emerald-500/60"}`} />
+              <button
+                onClick={() => handleShapeTool("square")}
+                className={toolBtn(toolMode === "square")}
+                title="Square table"
+              >
+                <div
+                  className={`w-4 h-4 rounded-sm border-2 ${toolMode === "square" ? "border-white/60" : "border-emerald-500/60"}`}
+                />
               </button>
               <div className="w-px h-5 bg-gray-300/50 dark:bg-gray-600/50 mx-0.5" />
-              <button onClick={() => activateDecoTool("stage")} className={toolBtn(toolMode === "stage")} title="Add stage">
-                <span className="text-sm leading-none">🎭</span>
-              </button>
-              <button onClick={() => activateDecoTool("danceFloor")} className={toolBtn(toolMode === "danceFloor")} title="Add dance floor">
-                <span className="text-sm leading-none">💃</span>
-              </button>
-              <div className="w-px h-5 bg-gray-300/50 dark:bg-gray-600/50 mx-0.5" />
-              <button onClick={() => activateDecoTool("wall")} className={toolBtn(toolMode === "wall")} title="Add wall">
-                <div className="w-5 h-3.5 rounded-sm bg-gradient-to-br from-slate-400 to-slate-600" />
-              </button>
-              <button onClick={() => activateDecoTool("pillar")} className={toolBtn(toolMode === "pillar")} title="Add pillar">
-                <div className="w-4 h-4 rounded-full bg-gradient-to-br from-stone-400 to-stone-600" />
-              </button>
-              <button onClick={() => activateDecoTool("walkway")} className={toolBtn(toolMode === "walkway")} title="Add walkway">
-                <div className="w-6 h-3 rounded-sm bg-gradient-to-br from-red-800 to-red-950 border border-red-900/60" />
-              </button>
-              <div ref={decoWrapperRef} className="relative">
-                <button
-                  onClick={() => setDecoPickerOpen((o) => !o)}
-                  className={toolBtn(toolMode === "deco")}
-                  title="Add decoration"
-                >
-                  <span className="text-sm leading-none">{pendingDecoEmoji ?? "🌸"}</span>
-                </button>
-                {decoPickerOpen && (
-                  <div className="absolute top-full left-1/2 -translate-x-1/2 mt-1.5 z-50 flex gap-1 p-1.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-200 dark:border-gray-700 shadow-xl">
-                    {DECO_EMOJIS.map(({ emoji, label }) => (
-                      <button
-                        key={emoji}
-                        onClick={() => handleDecoEmojiSelect(emoji)}
-                        className={`p-1.5 rounded-lg text-lg leading-none transition hover:bg-gray-100 dark:hover:bg-slate-700 ${pendingDecoEmoji === emoji ? "ring-2 ring-primary bg-primary/10" : ""}`}
-                        title={label}
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="w-px h-5 bg-gray-300/50 dark:bg-gray-600/50 mx-0.5" />
-              <button onClick={handleAutoArrangeLayout} className={toolBtn(false)} title="Auto-arrange tables on canvas">
+
+              <DecorTray
+                key={eventId}
+                zoom={zoom}
+                snap={snapEnabled ? snapSize : 0}
+                start={() => {
+                  setToolMode("select");
+                  setSelectedIds(new Set());
+                  setMultiPickMode(false);
+                  setOverview(false);
+                }}
+                place={(r, p) => {
+                  const id = uid(),
+                    type = itemType(r);
+                  addItem({
+                    id,
+                    type,
+                    x: p.x - r[2] / 2,
+                    y: p.y - r[3] / 2,
+                    width: r[2],
+                    height: r[3],
+                    meta: { art: r[0] },
+                  });
+                  setSelectedIds(new Set([id]));
+                }}
+              />
+              <button
+                onClick={handleAutoArrangeLayout}
+                className={toolBtn(false)}
+                title="Auto-arrange tables on canvas"
+              >
                 <span className="text-sm leading-none">✨</span>
               </button>
             </div>
@@ -847,8 +805,19 @@ export default function FloorPlanPage() {
               }`}
               title="Standardize all tables (shape + size) and re-arrange"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-3.5 w-3.5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2}
+                stroke="currentColor"
+                className="h-3.5 w-3.5"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z"
+                />
               </svg>
               Standardize
             </button>
@@ -862,88 +831,48 @@ export default function FloorPlanPage() {
               }`}
               title="Pick + mode: click items one by one to add/remove from selection"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-3.5 w-3.5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15.042 21.672 13.684 16.6m0 0-2.51 2.225.569-9.47 5.227 7.917-3.286-.672Zm-7.518-.267A8.25 8.25 0 1 1 20.25 10.5M8.288 14.212A5.25 5.25 0 1 1 17.25 10.5" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2}
+                stroke="currentColor"
+                className="h-3.5 w-3.5"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M15.042 21.672 13.684 16.6m0 0-2.51 2.225.569-9.47 5.227 7.917-3.286-.672Zm-7.518-.267A8.25 8.25 0 1 1 20.25 10.5M8.288 14.212A5.25 5.25 0 1 1 17.25 10.5"
+                />
               </svg>
               Pick +
             </button>
           </>
         )}
 
-        {selectedIds.size > 0 && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary/10 border border-primary/20 animate-fade-in">
-            <span className="text-[11px] font-semibold text-primary whitespace-nowrap">
-              {selectedIds.size > 1
-                ? `${selectedIds.size} items`
-                : selectedItem?.type === "table"
-                ? (selectedTable?.name ?? "Table")
-                : selectedItem?.type === "stage" ? "Stage"
-                : selectedItem?.type === "danceFloor" ? "Dance Floor"
-                : selectedItem?.type === "pillar" ? "Pillar"
-                : selectedItem?.type === "walkway" ? "Walkway"
-                : selectedItem?.type === "deco" ? "Decoration"
-                : "Wall"}
-            </span>
-
-            {!isReadOnly && selectedIds.size === 1 && selectedItem?.type === "table" && (
-              <div className="flex items-center gap-0.5 ml-1 p-0.5 rounded bg-primary/15">
-                {(["round", "rect", "square"] as const).map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => changeTableShape(selectedId!, s)}
-                    className={`p-1 rounded transition ${selectedShape === s ? "bg-white shadow-sm" : "hover:bg-white/60"}`}
-                    title={`Change to ${s}`}
-                  >
-                    {s === "round" && <div className="w-3 h-3 rounded-full border-2 border-primary" />}
-                    {s === "rect" && <div className="w-5 h-2.5 rounded-sm border-2 border-primary" />}
-                    {s === "square" && <div className="w-3 h-3 rounded-sm border-2 border-primary" />}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {!isReadOnly && selectedIds.size === 1 && selectedItem?.type !== "table" && (
-              <button
-                onClick={rotateSelected}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-primary hover:bg-primary/15 transition"
-                title={`Rotate 45° (current: ${selectedItem?.rotation ?? 0}°)`}
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-3 w-3">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
-                </svg>
-                Rotate
-              </button>
-            )}
-
-            {!isReadOnly && (
-              <button
-                onClick={handleDeleteSelected}
-                disabled={deleteTable.isPending}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/30 transition disabled:opacity-50"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-3 w-3">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-                </svg>
-                {deleteTable.isPending ? "Deleting..." : "Delete"}
-              </button>
-            )}
-
-            <button
-              onClick={() => setSelectedIds(new Set())}
-              className="ml-0.5 p-0.5 rounded text-primary/60 hover:text-primary transition"
-              title="Deselect"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="h-3 w-3">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
+        {!isReadOnly && (
+          <button
+            className="mini"
+            disabled={!canUndo}
+            title="Undo layout change"
+            onClick={() => {
+              undo();
+              setSelectedIds(new Set());
+            }}
+          >
+            ↶ Undo layout
+          </button>
         )}
-
+        <button className="mini" onClick={() => setOverview(!overview)}>
+          {overview ? "Hide map" : "Overview"}
+        </button>
+        <button className="mini" onClick={() => setTipsVisible(!tipsVisible)}>
+          Tips
+        </button>
         <div className="ml-auto flex items-center gap-1.5">
           <div className="flex items-center rounded-lg bg-white dark:bg-slate-800 border border-gray-200 dark:border-gray-700 overflow-hidden">
             <button
-              onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.1).toFixed(1)))}
+              onClick={() => adjustZoom(-0.1)}
               className="px-2 py-1 text-sm text-gray-500 hover:bg-gray-50 dark:hover:bg-slate-700 transition"
             >
               −
@@ -952,7 +881,7 @@ export default function FloorPlanPage() {
               {Math.round(zoom * 100)}%
             </span>
             <button
-              onClick={() => setZoom((z) => Math.min(2, +(z + 0.1).toFixed(1)))}
+              onClick={() => adjustZoom(0.1)}
               className="px-2 py-1 text-sm text-gray-500 hover:bg-gray-50 dark:hover:bg-slate-700 transition"
             >
               +
@@ -972,20 +901,189 @@ export default function FloorPlanPage() {
           </button>
 
           <button onClick={handleResetView} className={iconBtn} title="Fit all tables to view">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25" />
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+              strokeWidth={2}
+              stroke="currentColor"
+              className="h-4 w-4"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25"
+              />
             </svg>
           </button>
           <button onClick={() => window.print()} className={iconBtn} title="Print layout">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0110.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0l.229 2.523a1.125 1.125 0 01-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0021 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 00-1.913-.247M6.34 18H5.25A2.25 2.25 0 013 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 011.913-.247m10.5 0a48.536 48.536 0 00-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5zm-3 0h.008v.008H15V10.5z" />
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              fill="none"
+              viewBox="0 0 24 24"
+              strokeWidth={2}
+              stroke="currentColor"
+              className="h-4 w-4"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0110.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0l.229 2.523a1.125 1.125 0 01-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0021 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 00-1.913-.247M6.34 18H5.25A2.25 2.25 0 013 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 011.913-.247m10.5 0a48.536 48.536 0 00-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5zm-3 0h.008v.008H15V10.5z"
+              />
             </svg>
           </button>
         </div>
       </div>
 
-      <div className="flex-1 flex gap-3 overflow-hidden px-5 pb-4 min-h-0">
-        {tablesLoading || guestsLoading || floorPlanLoading ? (
+      <div className="work flex-1 flex gap-3 overflow-hidden px-5 pb-4 min-h-0">
+        {selectedIds.size > 0 && (
+          <div
+            data-near-bottom={selectedItem && panY + (selectedItem.y + selectedItem.height / 2) * zoom > 200}
+            className="selection flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary/10 border border-primary/20 animate-fade-in"
+          >
+            <span className="text-[11px] font-semibold text-primary whitespace-nowrap">
+              {selectedIds.size > 1
+                ? `${selectedIds.size} items`
+                : selectedItem?.type === "table"
+                  ? (selectedTable?.name ?? "Table")
+                  : selectedItem?.type === "stage"
+                    ? "Stage"
+                    : selectedItem?.type === "danceFloor"
+                      ? "Dance Floor"
+                      : selectedItem?.type === "pillar"
+                        ? "Pillar"
+                        : selectedItem?.type === "walkway"
+                          ? "Walkway"
+                          : selectedItem?.type === "deco"
+                            ? library.find((r) => r[0] === decorKey(selectedItem))?.[1] || "Decoration"
+                            : "Wall"}
+            </span>
+
+            {!isReadOnly && selectedItem && selectedTable && selectedIds.size === 1 && (
+              <>
+                <button className="mini" onClick={() => handleDoubleClickTable(selectedTable.id)}>
+                  Edit
+                </button>
+                <button
+                  className="mini"
+                  onClick={() =>
+                    setSeatPopover({
+                      tableId: selectedTable.id,
+                      seatIndex: 0,
+                      anchorX: innerWidth / 2,
+                      anchorY: innerHeight / 2,
+                    })
+                  }
+                >
+                  + Assign
+                </button>
+                <button
+                  className="mini"
+                  onClick={() =>
+                    updateItem(selectedItem.id, { meta: { ...selectedItem.meta, pinned: !selectedItem.meta?.pinned } })
+                  }
+                >
+                  {selectedItem.meta?.pinned ? "Unpin" : "Pin position"}
+                </button>
+              </>
+            )}
+            {!isReadOnly && selectedIds.size === 1 && selectedItem?.type === "table" && (
+              <div className="flex items-center gap-0.5 ml-1 p-0.5 rounded bg-primary/15">
+                {(["round", "rect", "square"] as const).map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => changeTableShape(selectedId!, s)}
+                    className={`p-1 rounded transition ${selectedShape === s ? "bg-white shadow-sm" : "hover:bg-white/60"}`}
+                    title={`Change to ${s}`}
+                  >
+                    {s === "round" && <div className="w-3 h-3 rounded-full border-2 border-primary" />}
+                    {s === "rect" && <div className="w-5 h-2.5 rounded-sm border-2 border-primary" />}
+                    {s === "square" && <div className="w-3 h-3 rounded-sm border-2 border-primary" />}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {!isReadOnly && selectedIds.size === 1 && selectedItem && selectedItem.type !== "table" && (
+              <button
+                className="mini"
+                onClick={() => {
+                  const id = uid();
+                  addItem({ ...selectedItem, id, x: selectedItem.x + selectedItem.width + 10 });
+                  setSelectedIds(new Set([id]));
+                }}
+              >
+                Duplicate
+              </button>
+            )}
+            {!isReadOnly && selectedIds.size === 1 && selectedItem?.type !== "table" && (
+              <button
+                onClick={rotateSelected}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-primary hover:bg-primary/15 transition"
+                title={`Rotate 45° (current: ${selectedItem?.rotation ?? 0}°)`}
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2}
+                  stroke="currentColor"
+                  className="h-3 w-3"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"
+                  />
+                </svg>
+                Rotate
+              </button>
+            )}
+
+            {!isReadOnly && (
+              <button
+                onClick={handleDeleteSelected}
+                disabled={deleteTable.isPending}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/30 transition disabled:opacity-50"
+              >
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2}
+                  stroke="currentColor"
+                  className="h-3 w-3"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"
+                  />
+                </svg>
+                {deleteTable.isPending ? "Deleting..." : "Delete"}
+              </button>
+            )}
+
+            <button
+              onClick={() => setSelectedIds(new Set())}
+              className="ml-0.5 p-0.5 rounded text-primary/60 hover:text-primary transition"
+              title="Deselect"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2.5}
+                stroke="currentColor"
+                className="h-3 w-3"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        )}
+
+        {tablesLoading || guestsLoading ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-primary animate-fade-in">
             <Spinner />
             <p className="text-sm text-text/50 dark:text-white/50">Loading floor plan...</p>
@@ -993,6 +1091,9 @@ export default function FloorPlanPage() {
         ) : (
           <>
             <FloorCanvas
+              readOnly={isReadOnly}
+              onPartyDrag={setDraggedGuest}
+              overview={overview}
               floorItems={floorItems}
               tables={tables}
               guests={guests}
@@ -1019,6 +1120,14 @@ export default function FloorPlanPage() {
             />
             <div data-tour="floorplan-guest-panel" className="hidden lg:flex h-full">
               <FloorGuestPanel
+                choose={
+                  isReadOnly
+                    ? undefined
+                    : (id) => {
+                        setShowGuestPanel(false);
+                        setPick(id);
+                      }
+                }
                 guests={guests}
                 tables={tables.map((t) => ({ id: t.id, name: t.name }))}
                 onGuestDragStart={isReadOnly ? undefined : (id, pax) => setDraggedGuest({ id, pax })}
@@ -1027,10 +1136,21 @@ export default function FloorPlanPage() {
             </div>
             <button
               onClick={() => setShowGuestPanel(true)}
-              className="lg:hidden fixed bottom-6 left-6 z-40 bg-primary text-white px-4 py-3 rounded-full shadow-lg shadow-primary/25 flex items-center gap-2 hover:brightness-110 transition active:scale-95"
+              className="lg:hidden absolute bottom-6 left-6 z-40 bg-primary text-white px-4 py-3 rounded-full shadow-lg shadow-primary/25 flex items-center gap-2 hover:brightness-110 transition active:scale-95"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2}
+                stroke="currentColor"
+                className="h-4 w-4"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z"
+                />
               </svg>
               <span className="text-sm font-semibold">Guests</span>
               {stats.unassignedPax > 0 && (
@@ -1043,6 +1163,54 @@ export default function FloorPlanPage() {
         )}
       </div>
 
+      {!isReadOnly && pick && (
+        <div className="fixed inset-0 z-50 bg-black/25 flex items-center justify-center" onClick={() => setPick(null)}>
+          <div role="dialog" aria-label="Choose a table" className="chooser" onClick={(e) => e.stopPropagation()}>
+            <button style={{ float: "right" }} onClick={() => setPick(null)}>
+              ✕
+            </button>
+            {guests
+              .filter((p) => p.id === pick)
+              .map((p) => (
+                <div key={p.id}>
+                  <b style={{ fontSize: 18 }}>{p.name}</b>
+                  <p>{p.pax} pax · Choose a table</p>
+                  {tables.map((tb) => {
+                    const count = guests.filter((q) => q.tableId === tb.id).reduce((a, q) => a + (q.pax || 1), 0),
+                      here = p.tableId === tb.id,
+                      ok = count + (p.pax || 1) <= tb.capacity;
+                    return (
+                      <button
+                        className="option"
+                        key={tb.id}
+                        disabled={!ok && !here}
+                        onClick={() => {
+                          if (here) {
+                            const it = floorItems.find((i) => i.id === tb.id);
+                            if (it) {
+                              setSelectedIds(new Set([tb.id]));
+                              fitToItems([it]);
+                            }
+                          } else handleDropGuest(tb.id, p.id);
+                          setPick(null);
+                        }}
+                      >
+                        {tb.name}
+                        <span>
+                          {here
+                            ? "Locate"
+                            : ok
+                              ? count + " → " + (count + (p.pax || 1)) + "/" + tb.capacity
+                              : "Too few seats"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
       <TableFormModal
         isOpen={showTableModal}
         onClose={handleTableModalClose}
@@ -1061,12 +1229,8 @@ export default function FloorPlanPage() {
       >
         {pendingDeleteTable && (
           <div className="bg-gray-50 dark:bg-gray-900/50 rounded-xl p-4 border border-gray-100 dark:border-gray-700">
-            <p className="text-sm font-medium text-slate-800 dark:text-white mb-1">
-              {pendingDeleteTable.name}
-            </p>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Capacity: {pendingDeleteTable.capacity}
-            </p>
+            <p className="text-sm font-medium text-slate-800 dark:text-white mb-1">{pendingDeleteTable.name}</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">Capacity: {pendingDeleteTable.capacity}</p>
           </div>
         )}
       </DeleteConfirmationModal>
@@ -1079,11 +1243,26 @@ export default function FloorPlanPage() {
               onClick={() => setShowGuestPanel(false)}
               className="absolute top-3 right-3 z-10 bg-gray-100 dark:bg-slate-700 rounded-full w-8 h-8 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-slate-600 transition"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor" className="h-4 w-4">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+                strokeWidth={2.5}
+                stroke="currentColor"
+                className="h-4 w-4"
+              >
                 <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
             <FloorGuestPanel
+              choose={
+                isReadOnly
+                  ? undefined
+                  : (id) => {
+                      setShowGuestPanel(false);
+                      setPick(id);
+                    }
+              }
               guests={guests}
               tables={tables.map((t) => ({ id: t.id, name: t.name }))}
               onGuestDragStart={isReadOnly ? undefined : (id, pax) => setDraggedGuest({ id, pax })}
@@ -1098,14 +1277,14 @@ export default function FloorPlanPage() {
           <div
             className="absolute bg-white dark:bg-slate-800 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 w-64 max-h-72 overflow-hidden flex flex-col animate-fade-in"
             style={{
-              left: Math.min(seatPopover.anchorX - 128, window.innerWidth - 272),
+              left: Math.max(8, Math.min(seatPopover.anchorX - 128, window.innerWidth - 272)),
               top: Math.max(8, seatPopover.anchorY - 280),
             }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-3 border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-slate-900">
-              <p className="text-sm font-semibold text-slate-800 dark:text-white">Assign Guest to Seat</p>
-              <p className="text-xs text-gray-500">Seat #{seatPopover.seatIndex + 1}</p>
+              <p className="text-sm font-semibold text-slate-800 dark:text-white">Assign party to table</p>
+              <p className="text-xs text-gray-500">{tables.find((t) => t.id === seatPopover.tableId)?.name}</p>
             </div>
             <div className="flex-1 overflow-y-auto p-2 space-y-0.5" style={{ scrollbarWidth: "thin" }}>
               {guests.filter((g) => !g.tableId).length === 0 ? (
@@ -1116,13 +1295,18 @@ export default function FloorPlanPage() {
                   .map((g) => (
                     <button
                       key={g.id}
-                      onClick={() => handlePopoverAssign(g.id)}
+                      onClick={() => {
+                        handleDropGuest(seatPopover.tableId, g.id);
+                        setSeatPopover(null);
+                      }}
                       className="w-full text-left px-3 py-2 rounded-lg hover:bg-primary/5 transition flex items-center justify-between group"
                     >
                       <div>
                         <span className="text-sm font-medium text-slate-800 dark:text-white">{g.name}</span>
                         {g.flag === "VIP" && (
-                          <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-400 text-white text-[10px] font-bold">VIP</span>
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-400 text-white text-[10px] font-bold">
+                            VIP
+                          </span>
                         )}
                       </div>
                       <span className="text-xs text-gray-400 group-hover:text-primary">{g.pax ?? 1} pax</span>
@@ -1139,7 +1323,7 @@ export default function FloorPlanPage() {
           <div
             className="absolute bg-white dark:bg-slate-800 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 w-64 overflow-hidden flex flex-col animate-fade-in"
             style={{
-              left: Math.min(occupiedMenu.anchorX - 128, window.innerWidth - 272),
+              left: Math.max(8, Math.min(occupiedMenu.anchorX - 128, window.innerWidth - 272)),
               top: Math.max(8, occupiedMenu.anchorY - 180),
             }}
             onClick={(e) => e.stopPropagation()}
@@ -1164,14 +1348,35 @@ export default function FloorPlanPage() {
             </div>
             <div className="p-1.5">
               <button
+                className="mini"
                 onClick={() => {
+                  setPick(occupiedMenu.guestId);
+                  setOccupiedMenu(null);
+                }}
+              >
+                Move party
+              </button>
+              <button
+                onClick={() => {
+                  lastMove.current++;
                   unassignWithUndo(occupiedMenu.guestId, occupiedMenu.tableId, occupiedMenu.guestName);
                   setOccupiedMenu(null);
                 }}
                 className="w-full text-left px-3 py-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600 dark:text-red-400 text-sm font-medium flex items-center gap-2 transition"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 0 0 5.636 5.636m12.728 12.728A9 9 0 0 1 5.636 5.636m12.728 12.728L5.636 5.636" />
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  strokeWidth={2}
+                  stroke="currentColor"
+                  className="h-4 w-4"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M18.364 18.364A9 9 0 0 0 5.636 5.636m12.728 12.728A9 9 0 0 1 5.636 5.636m12.728 12.728L5.636 5.636"
+                  />
                 </svg>
                 Unassign from table
               </button>
@@ -1186,7 +1391,8 @@ export default function FloorPlanPage() {
         </div>
       )}
 
-      {standardizeOpen && standardizeAnchor &&
+      {standardizeOpen &&
+        standardizeAnchor &&
         createPortal(
           <>
             <div className="fixed inset-0 z-[60]" onClick={() => setStandardizeOpen(false)} />
@@ -1200,8 +1406,19 @@ export default function FloorPlanPage() {
             >
               <div className="px-4 py-3 bg-gradient-to-r from-primary to-button text-white">
                 <div className="flex items-center gap-2">
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-4 w-4">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" />
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    strokeWidth={2}
+                    stroke="currentColor"
+                    className="h-4 w-4"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z"
+                    />
                   </svg>
                   <p className="text-sm font-semibold">Standardize Tables</p>
                 </div>
@@ -1227,17 +1444,25 @@ export default function FloorPlanPage() {
                         }`}
                       >
                         {s === "round" && (
-                          <div className={`w-5 h-5 rounded-full border-2 ${stdShape === s ? "border-primary" : "border-gray-400"}`} />
+                          <div
+                            className={`w-5 h-5 rounded-full border-2 ${stdShape === s ? "border-primary" : "border-gray-400"}`}
+                          />
                         )}
                         {s === "rect" && (
-                          <div className={`w-7 h-3 rounded-sm border-2 ${stdShape === s ? "border-primary" : "border-gray-400"}`} />
+                          <div
+                            className={`w-7 h-3 rounded-sm border-2 ${stdShape === s ? "border-primary" : "border-gray-400"}`}
+                          />
                         )}
                         {s === "square" && (
-                          <div className={`w-5 h-5 rounded-sm border-2 ${stdShape === s ? "border-primary" : "border-gray-400"}`} />
+                          <div
+                            className={`w-5 h-5 rounded-sm border-2 ${stdShape === s ? "border-primary" : "border-gray-400"}`}
+                          />
                         )}
-                        <span className={`text-[10px] font-medium capitalize ${
-                          stdShape === s ? "text-primary" : "text-gray-500 dark:text-gray-400"
-                        }`}>
+                        <span
+                          className={`text-[10px] font-medium capitalize ${
+                            stdShape === s ? "text-primary" : "text-gray-500 dark:text-gray-400"
+                          }`}
+                        >
                           {s === "rect" ? "Long" : s}
                         </span>
                       </button>
@@ -1258,12 +1483,12 @@ export default function FloorPlanPage() {
                           : "border-gray-200 dark:border-gray-700 hover:border-primary/40"
                       }`}
                     >
-                      <p className={`text-[11px] font-semibold ${stdSizeMode === "byCapacity" ? "text-primary" : "text-gray-700 dark:text-gray-200"}`}>
+                      <p
+                        className={`text-[11px] font-semibold ${stdSizeMode === "byCapacity" ? "text-primary" : "text-gray-700 dark:text-gray-200"}`}
+                      >
                         Auto
                       </p>
-                      <p className="text-[9px] text-gray-500 dark:text-gray-400 leading-tight">
-                        Scale by capacity
-                      </p>
+                      <p className="text-[9px] text-gray-500 dark:text-gray-400 leading-tight">Scale by capacity</p>
                     </button>
                     <button
                       onClick={() => setStdSizeMode("uniform")}
@@ -1273,19 +1498,30 @@ export default function FloorPlanPage() {
                           : "border-gray-200 dark:border-gray-700 hover:border-primary/40"
                       }`}
                     >
-                      <p className={`text-[11px] font-semibold ${stdSizeMode === "uniform" ? "text-primary" : "text-gray-700 dark:text-gray-200"}`}>
+                      <p
+                        className={`text-[11px] font-semibold ${stdSizeMode === "uniform" ? "text-primary" : "text-gray-700 dark:text-gray-200"}`}
+                      >
                         Uniform
                       </p>
-                      <p className="text-[9px] text-gray-500 dark:text-gray-400 leading-tight">
-                        All sized to largest
-                      </p>
+                      <p className="text-[9px] text-gray-500 dark:text-gray-400 leading-tight">All sized to largest</p>
                     </button>
                   </div>
                 </div>
 
                 <div className="flex items-start gap-1.5 px-2 py-1.5 bg-amber-50 dark:bg-amber-900/20 rounded-lg border border-amber-100 dark:border-amber-900/40">
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="h-3 w-3 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    strokeWidth={2}
+                    stroke="currentColor"
+                    className="h-3 w-3 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"
+                    />
                   </svg>
                   <p className="text-[10px] text-amber-700 dark:text-amber-300 leading-snug">
                     Also re-runs auto-arrange so the resized tables don't overlap.
@@ -1309,7 +1545,7 @@ export default function FloorPlanPage() {
               </div>
             </div>
           </>,
-          document.body
+          document.body,
         )}
 
       <DemoGate

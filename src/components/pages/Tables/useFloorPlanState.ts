@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback } from "react";
 
 export type FloorItemType = "table" | "stage" | "danceFloor" | "pillar" | "wall" | "walkway" | "deco";
 export type TableShape = "round" | "rect" | "square";
@@ -15,114 +15,76 @@ export interface FloorItem {
   meta?: Record<string, unknown>;
 }
 
-/**
- * Manages floor plan item state.
- * Initial items are loaded from the API (passed in via initialItems/isLoaded).
- * On eventId change the state resets so the next API load repopulates it.
- */
-export function useFloorPlanState(
-  eventId: string,
-  initialItems: FloorItem[],
-  isLoaded: boolean
-) {
-  const [floorItems, setFloorItems] = useState<FloorItem[]>([]);
-  const initializedRef = useRef(false);
-
-  // Reset when the event changes so the incoming API data is accepted fresh
-  useEffect(() => {
-    initializedRef.current = false;
-    setFloorItems([]);
-  }, [eventId]);
-
-  // Populate from API data exactly once per event (even if the list is empty)
-  useEffect(() => {
-    if (isLoaded && !initializedRef.current) {
-      initializedRef.current = true;
-      setFloorItems(initialItems);
-    }
-  }, [isLoaded, initialItems]);
-
+// A new editor mounts per event. Refetches must not overwrite unsaved edits.
+export function useFloorPlanState(initialItems: FloorItem[]) {
+  const [floorItems, setFloorItems] = useState<FloorItem[]>(initialItems);
   const addItem = useCallback((item: FloorItem) => {
     setFloorItems((prev) => [...prev, item]);
   }, []);
 
   const updateItem = useCallback((id: string, patch: Partial<FloorItem>) => {
-    setFloorItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
-    );
+    setFloorItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   }, []);
 
   const removeItem = useCallback((id: string) => {
     setFloorItems((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const autoArrange = useCallback(
-    (tableIds: string[], columns?: number) => {
-      setFloorItems((prev) => {
-        const nonTables = prev.filter((i) => i.type !== "table");
-        const tables = prev.filter((i) => i.type === "table");
-        const toArrange = tables.filter((t) => tableIds.includes(t.id));
-        if (toArrange.length === 0) return prev;
+  const autoArrange = useCallback((tableIds: string[], columns?: number) => {
+    setFloorItems((prev) => {
+      const nonTables = prev.filter((i) => i.type !== "table");
+      const tables = prev.filter((i) => i.type === "table");
+      const toArrange = tables.filter((t) => !t.meta?.pinned && tableIds.includes(t.id));
+      if (toArrange.length === 0) return prev;
 
-        const canvasW = 2000;
-        const canvasH = 1400;
-        const maxW = Math.max(...toArrange.map((t) => t.width), 100);
-        const maxH = Math.max(...toArrange.map((t) => t.height), 100);
-        const spacingX = maxW + 80;
-        const spacingY = maxH + 80;
+      const canvasW = 2000;
+      const canvasH = 1400;
+      const maxW = Math.max(...toArrange.map((t) => t.width), 100);
+      const maxH = Math.max(...toArrange.map((t) => t.height), 100);
+      const spacingX = maxW + 80;
+      const spacingY = maxH + 80;
 
-        // Adaptive column count based on canvas aspect ratio and table count
-        const cols =
-          columns ??
-          Math.max(
-            1,
-            Math.min(
-              toArrange.length,
-              Math.round(Math.sqrt(toArrange.length * (canvasW / canvasH)))
-            )
-          );
-        const rows = Math.ceil(toArrange.length / cols);
+      // Adaptive column count based on canvas aspect ratio and table count
+      const cols =
+        columns ??
+        Math.max(1, Math.min(toArrange.length, Math.round(Math.sqrt(toArrange.length * (canvasW / canvasH)))));
+      const rows = Math.ceil(toArrange.length / cols);
 
-        // Push grid below any stage/dance floor sitting at the top of the canvas
-        const topObstacle = nonTables
-          .filter((i) => (i.type === "stage" || i.type === "danceFloor") && i.y < 220)
-          .sort((a, b) => b.y + b.height - (a.y + a.height))[0];
-        const baseOffsetY = topObstacle ? topObstacle.y + topObstacle.height + 60 : 60;
+      // Push grid below any stage/dance floor sitting at the top of the canvas
+      const topObstacle = nonTables
+        .filter((i) => (i.type === "stage" || i.type === "danceFloor") && i.y < 220)
+        .sort((a, b) => b.y + b.height - (a.y + a.height))[0];
+      const baseOffsetY = topObstacle ? topObstacle.y + topObstacle.height + 60 : 60;
 
-        const totalW = cols * spacingX - 80;
-        const totalH = rows * spacingY - 80;
-        const offsetX = Math.max(60, Math.round((canvasW - totalW) / 2));
-        const offsetY = Math.max(baseOffsetY, Math.round((canvasH - totalH - baseOffsetY) / 2) + 40);
+      const totalW = cols * spacingX - 80;
+      const totalH = rows * spacingY - 80;
+      const offsetX = Math.max(60, Math.round((canvasW - totalW) / 2));
+      const offsetY = Math.max(baseOffsetY, Math.round((canvasH - totalH - baseOffsetY) / 2) + 40);
 
-        const arranged = toArrange.map((t, idx) => ({
-          ...t,
-          x: offsetX + (idx % cols) * spacingX,
-          y: offsetY + Math.floor(idx / cols) * spacingY,
-        }));
-        const kept = tables.filter((t) => !tableIds.includes(t.id));
-        return [...nonTables, ...arranged, ...kept];
-      });
-    },
-    []
-  );
+      const arranged = toArrange.map((t, idx) => ({
+        ...t,
+        x: offsetX + (idx % cols) * spacingX,
+        y: offsetY + Math.floor(idx / cols) * spacingY,
+      }));
+      const kept = tables.filter((t) => t.meta?.pinned || !tableIds.includes(t.id));
+      return [...nonTables, ...arranged, ...kept];
+    });
+  }, []);
 
   /** Compute default size for a table based on capacity and shape */
-  const tableDimensions = useCallback(
-    (capacity: number, shape: string): { width: number; height: number } => {
-      if (shape === "rect") {
-        const w = Math.max(160, 60 + capacity * 14);
-        return { width: w, height: 70 };
-      }
-      if (shape === "square") {
-        const side = Math.max(90, 50 + Math.ceil(capacity / 4) * 20);
-        return { width: side, height: side };
-      }
-      // round: diameter scales with seats
-      const d = Math.max(100, 60 + capacity * 6);
-      return { width: d, height: d };
-    },
-    []
-  );
+  const tableDimensions = useCallback((capacity: number, shape: string): { width: number; height: number } => {
+    if (shape === "rect") {
+      const w = Math.max(188, 30 + capacity * 19);
+      return { width: w, height: 108 };
+    }
+    if (shape === "square") {
+      const side = Math.max(138, 34 + Math.ceil(capacity / 4) * 35);
+      return { width: side, height: side };
+    }
+    // round: diameter scales with seats
+    const d = Math.max(140, 50 + capacity * 10);
+    return { width: d, height: d };
+  }, []);
 
   /** Ensure every API table has a floor item; add missing ones.
    *  @param placement when exactly one table is being added, drop it centered
@@ -131,7 +93,7 @@ export function useFloorPlanState(
     (
       apiTables: { id: string; capacity: number }[],
       defaultShape: string = "round",
-      placement?: { x: number; y: number } | null
+      placement?: { x: number; y: number } | null,
     ) => {
       setFloorItems((prev) => {
         let changed = false;
@@ -165,7 +127,9 @@ export function useFloorPlanState(
             id: t.id,
             type: "table" as const,
             x: usePlacement ? placement!.x - dims.width / 2 : offsetX + ((startIdx + idx) % columns) * spacingX,
-            y: usePlacement ? placement!.y - dims.height / 2 : baseY + Math.floor((startIdx + idx) / columns) * spacingY,
+            y: usePlacement
+              ? placement!.y - dims.height / 2
+              : baseY + Math.floor((startIdx + idx) / columns) * spacingY,
             ...dims,
             meta: { shape: defaultShape, capacity: t.capacity },
           };
@@ -173,7 +137,7 @@ export function useFloorPlanState(
         return [...patched, ...newItems];
       });
     },
-    [tableDimensions]
+    [tableDimensions],
   );
 
   /** Change a table's shape and resize accordingly */
@@ -185,10 +149,10 @@ export function useFloorPlanState(
           const capacity = (item.meta?.capacity as number) ?? 8;
           const dims = tableDimensions(capacity, shape);
           return { ...item, ...dims, meta: { ...item.meta, shape } };
-        })
+        }),
       );
     },
-    [tableDimensions]
+    [tableDimensions],
   );
 
   /**
@@ -223,7 +187,7 @@ export function useFloorPlanState(
       });
       return affected;
     },
-    [tableDimensions]
+    [tableDimensions],
   );
 
   return {
