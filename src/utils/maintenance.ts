@@ -4,6 +4,12 @@
 // restart of the container it answers 502/504, or the browser sees a network error.
 // The API client reports failures here, startHealthWatch checks /health when the app
 // loads, and MaintenanceScreen reads the flag.
+//
+// Imports analytics and the error tracker, but never api/telemetry: telemetry
+// imports this file (to stay quiet during maintenance), so the reverse would be a cycle.
+
+import { trackEvent } from "./analytics";
+import { reportError } from "./errorReporting";
 
 type Listener = () => void;
 
@@ -36,6 +42,21 @@ export const maintenanceStore = {
     active = next;
     if (!next) planned = false;
     notify();
+    if (next) {
+      // Every call site marks a planned window BEFORE switching the screen on, so
+      // `planned` is already final here.
+      trackEvent("maintenance_shown", { planned });
+      // A planned window is expected downtime. An unplanned one means the API went
+      // away by itself: one tracker issue for the outage, instead of one per
+      // failing endpoint (api/telemetry.ts stays quiet while this screen is up).
+      if (!planned) {
+        reportError(new Error("API unreachable: maintenance screen shown"), {
+          source: "maintenance",
+          level: "warning",
+          fingerprint: ["maintenance", "unplanned"],
+        });
+      }
+    }
   },
   /** nginx sent the maintenance marker, so this is the planned window. */
   markPlanned() {

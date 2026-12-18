@@ -11,6 +11,7 @@ import { NoEventsState } from "../../molecules/NoEventsState";
 import { PracticeCheckInModal } from "../../molecules/PracticeCheckInModal";
 import { isDemoActive, DemoGate } from "../../../demo";
 import toast from "react-hot-toast";
+import { reportError } from "../../../utils/errorReporting";
 
 // Backend role id for a Crew (Staff) login.
 const CREW_ROLE = 6;
@@ -89,7 +90,9 @@ class CameraErrorBoundary extends Component<
 > {
   state = { hasError: false };
   static getDerivedStateFromError(): { hasError: boolean } { return { hasError: true }; }
-  componentDidCatch(error: Error, info: ErrorInfo) { console.error("Camera error:", error, info); }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    reportError(error, { source: "checkin_camera", extra: { componentStack: info.componentStack } });
+  }
   render() {
     if (this.state.hasError) {
       return (
