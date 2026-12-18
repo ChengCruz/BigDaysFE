@@ -4,6 +4,7 @@ import { useEventsApi, useEventApi, type Event } from "../api/hooks/useEventsApi
 import { AuthContext } from "./AuthProvider";
 import { crewEventGuidStore } from "../utils/tokenStore";
 import { isDemoActive } from "../demo";
+import { setAnalyticsEventDate } from "../utils/analytics";
 
 interface EventContextValue {
   eventId?: string;
@@ -94,6 +95,12 @@ export function EventProvider({ children }: { children: ReactNode }) {
   // For crew, fetch the single event directly instead of searching the list.
   const { data: crewEvent } = useEventApi(crewEventGuid ?? "", { enabled: isCrew && !!crewEventGuid });
   const event = isCrew ? crewEvent : events?.find((e: Event) => e.id === effectiveEventId);
+
+  // Every analytics event says how far away the active event is (weeks_to_event).
+  const eventDate = event?.date;
+  useEffect(() => {
+    setAnalyticsEventDate(eventDate);
+  }, [eventDate]);
 
   return (
     <EventContext.Provider

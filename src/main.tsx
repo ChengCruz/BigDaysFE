@@ -6,6 +6,8 @@ import { Toaster } from "react-hot-toast";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ErrorBoundary } from "./components/atoms/ErrorBoundary.tsx";
+import { initErrorReporting } from "./utils/errorReporting";
+import { installRageClickTracking } from "./utils/rageClicks";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -17,6 +19,14 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Before the first render, so a crash while mounting is reported too. A no-op
+// unless VITE_ERROR_DSN is set.
+initErrorReporting();
+
+// One passive document listener for `rage_click`. A no-op unless an analytics
+// sink (GA4 or Umami) is configured.
+installRageClickTracking();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
