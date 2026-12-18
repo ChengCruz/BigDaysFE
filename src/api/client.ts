@@ -5,6 +5,8 @@ import { decodeJwt } from "../utils/jwtUtils";
 import { AuthEndpoints } from "./endpoints";
 import { installDemoAdapter } from "../demo";
 import { reportApiFailure } from "../utils/maintenance";
+import { trackEvent } from "../utils/analytics";
+import { applyTraceHeader, recordApiFailure, recordApiRefusal } from "./telemetry";
 
 /** Author sent on calls made before login, when there is no JWT to derive one from. */
 const ANONYMOUS_AUTHOR = "anonymous";
@@ -33,6 +35,9 @@ client.interceptors.request.use(cfg => {
   if (!cfg.headers!["author"]) {
     cfg.headers!["author"] = import.meta.env.VITE_API_AUTHOR || ANONYMOUS_AUTHOR;
   }
+  // Opt-in W3C trace header (VITE_TRACE_HEADER). Off by default because the
+  // backend's CORS config does not allow it yet; see api/telemetry.ts.
+  applyTraceHeader(cfg);
   return cfg;
 });
 
@@ -46,7 +51,12 @@ function processQueue(error: unknown, token: string | null) {
 }
 
 client.interceptors.response.use(
-  res => res,
+  res => {
+    // The BE answers some refusals with HTTP 200 and isSuccess: false (see
+    // utils/apiEnvelope.ts), so a resolved call can still be a failure worth counting.
+    recordApiRefusal(res);
+    return res;
+  },
   async error => {
     reportApiFailure(error);
     const original = error.config;
@@ -58,6 +68,12 @@ client.interceptors.response.use(
       original.url === AuthEndpoints.refreshToken ||
       original.url === AuthEndpoints.login
     ) {
+      // This error is final, so it is recorded here and only here. The first 401
+      // of a request falls through to the refresh below instead and is NOT
+      // recorded: the user never sees it. Whatever happens next passes through
+      // this branch on its own — the retry (marked _retry) and the refresh call
+      // (the refreshToken URL) — so every outcome is still recorded exactly once.
+      recordApiFailure(error);
       return Promise.reject(error);
     }
 
@@ -90,6 +106,9 @@ client.interceptors.response.use(
     } catch (refreshError) {
       processQueue(refreshError, null);
       tokenStore.clear();
+      // The refresh call's own failure was already recorded as action_failed by the
+      // branch above; this marks the outcome the user experiences: being signed out.
+      trackEvent("session_expired");
       if (window.location.pathname !== "/login") {
         window.location.replace("/login");
       }

@@ -8,6 +8,7 @@ import { Spinner } from "../atoms/Spinner";
 import { useCreateRsvp, useUpdateRsvp, type Rsvp } from "../../api/hooks/useRsvpsApi";
 import type { FormFieldConfig } from "../../api/hooks/useFormFieldsApi";
 import { trackAction } from "../../utils/analytics";
+import { reportError } from "../../utils/errorReporting";
 
 interface ParsedRow {
   guestName: string;
@@ -35,6 +36,21 @@ interface Props {
 }
 
 const STANDARD_HEADERS = ["Guest Name", "Phone No", "No of Pax", "Remarks"];
+
+/** A copy of `err` with a fixed message but the original stack frames, so an
+ *  error report locates the bug without carrying text from the user's file. */
+function withoutMessage(err: unknown, message: string): Error {
+  const safe = new Error(message);
+  if (err instanceof Error && err.stack) {
+    // Chrome frames look like "    at fn (url:1:2)", Firefox/Safari like
+    // "fn@url:1:2". Anything else (the "Name: message" header line) is dropped.
+    const frames = err.stack
+      .split("\n")
+      .filter((line) => /^\s+at /.test(line) || /@.*:\d+:\d+$/.test(line));
+    safe.stack = [`Error: ${message}`, ...frames].join("\n");
+  }
+  return safe;
+}
 
 export const ImportRsvpsModal: React.FC<Props> = ({
   isOpen,
@@ -213,7 +229,14 @@ export const ImportRsvpsModal: React.FC<Props> = ({
         setSkippedCount(skipped);
         setProgress(0);
       } catch (err) {
-        console.error(err);
+        // Parsing runs in the browser (no API call), so the axios interceptor
+        // never sees this failure. The original message is not sent: parser
+        // messages can quote the file (guest names, phone numbers). The stack
+        // frames are kept, since they are what locates the bug.
+        reportError(withoutMessage(err, "RSVP import file could not be parsed"), {
+          source: "rsvp_import_parse",
+          level: "warning",
+        });
         toast.error(err instanceof Error ? err.message : "Failed to parse file");
       }
     };
