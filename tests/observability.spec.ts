@@ -26,6 +26,7 @@ import {
   gotoAuthenticatedAsMember,
   mockApi,
   mockApiLoginFail,
+  MOCK_EVENT,
   MOCK_EVENT_GUID,
   MOCK_USER,
   MOCK_MEMBER_USER,
@@ -35,11 +36,15 @@ import {
   apiRouteTemplate,
   normalizePath,
   scrubPagePath,
+  scrubEventParams,
+  isGuestPage,
   newTraceParent,
   traceIdFromHeader,
   shortRef,
 } from '../src/utils/routeTemplates';
 import { buildSupportFooter } from '../src/utils/supportDiagnostics';
+import { MODULES, moduleForRoute } from '../src/utils/modules';
+import { weeksToEventBucket } from '../src/utils/weeksToEvent';
 
 const PACKAGE_VERSION: string = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
@@ -650,5 +655,328 @@ test.describe('Observability: support form diagnostics', () => {
     const body = await sendSupportMessage(page, 'Hello');
     expect(body.message).toMatch(/^Hello\n\n---\nApp \S+ · simple view · \d+×\d+$/);
     expect(JSON.stringify(body)).not.toContain(MOCK_MEMBER_USER.email);
+  });
+});
+
+// ── Behaviour analytics: pure functions ───────────────────────────────────────
+
+test.describe('Behaviour analytics: modules, planning stage, parameter scrubbing', () => {
+  test('the module list is the agreed fifteen names', () => {
+    expect([...MODULES].sort()).toEqual(
+      [
+        'tables', 'guests', 'budget', 'rsvps', 'rsvp_design', 'form_fields', 'events', 'checklist',
+        'users', 'checkin', 'seating', 'crew', 'qr', 'floorplan', 'contact',
+      ].sort(),
+    );
+  });
+
+  test('moduleForRoute maps route templates, most specific first', () => {
+    const cases: [string, string | undefined][] = [
+      ['/app/dashboard', 'dashboard'],
+      ['/app/guests', 'guests'],
+      ['/app/guests/print', 'guests'],
+      ['/app/events', 'events'],
+      ['/app/events/:id/edit', 'events'],
+      ['/app/events/:id/form-fields', 'form_fields'],
+      ['/app/form-fields', 'form_fields'],
+      ['/app/rsvps', 'rsvps'],
+      ['/app/rsvps/designer-v3', 'rsvp_design'],
+      ['/app/tables', 'tables'],
+      ['/app/tables/v3', 'tables'],
+      ['/app/tables/:id/assignments', 'tables'],
+      ['/app/tables/floorplan', 'floorplan'],
+      ['/app/budget', 'budget'],
+      ['/app/checkin', 'checkin'],
+      ['/app/crew', 'crew'],
+      ['/app/checklist', 'checklist'],
+      ['/app/users/:id/edit', 'users'],
+      ['/app/contact', 'contact'],
+      ['/rsvp/submit/:token', 'rsvps'],
+      ['/rsvp/:slug', 'rsvps'],
+      ['/rsvp/share/:token', 'rsvp_design'],
+      ['/qr/lookup/:id', 'qr'],
+      ['/App/Guests/', 'guests'],
+      ['/', undefined],
+      ['/login', undefined],
+      ['/register', undefined],
+      ['/rsvp', undefined],
+      ['/contact', undefined],
+      ['/app/tutorial', undefined],
+      ['/app/whats-new', undefined],
+      ['/app/guestsx', undefined],
+    ];
+    for (const [route, expected] of cases) expect(moduleForRoute(route), route).toBe(expected);
+  });
+
+  test('weeks_to_event buckets have the documented edges', () => {
+    // "Today" is 1 Jan 2026, mid-afternoon local time; dates are days after it.
+    const now = new Date(2026, 0, 1, 15, 30);
+    const day = (offset: number) => new Date(Date.UTC(2026, 0, 1 + offset)).toISOString().slice(0, 10);
+    const cases: [string | null | undefined, string | undefined][] = [
+      [day(-1), 'after'],
+      [day(-400), 'after'],
+      [day(0), 'event_week'],
+      [day(6), 'event_week'],
+      [day(7), '1_4'],
+      [day(34), '1_4'],
+      [day(35), '5_12'],
+      [day(90), '5_12'],
+      [day(91), '13_26'],
+      [day(188), '13_26'],
+      [day(189), 'over_26'],
+      [day(800), 'over_26'],
+      [`${day(7)}T00:00:00`, '1_4'],
+      [null, undefined],
+      [undefined, undefined],
+      ['', undefined],
+      ['not a date', undefined],
+    ];
+    for (const [date, expected] of cases) expect(weeksToEventBucket(date, now), String(date)).toBe(expected);
+  });
+
+  test('event parameters are scrubbed before they reach Umami', () => {
+    const scrubbed = scrubEventParams({
+      module: 'guests',
+      action: 'added',
+      pax: 3,
+      is_demo: false,
+      page_path: `/rsvp/submit/abc?event=${MOCK_EVENT_GUID}`,
+      api_route: '/Guest/ByEvent/:id',
+      note: `row ${MOCK_EVENT_GUID} failed`,
+      contact: 'someone@example.com',
+      jwt: MOCK_JWT,
+      guest_id: 'g-1',
+      email: 'x',
+      guest_name: 'Sarah',
+      nested: { a: 1 },
+      list: [1, 2],
+      nothing: undefined,
+      empty: null,
+      infinite: Number.POSITIVE_INFINITY,
+      'bad key!': 'x',
+      long: 'x'.repeat(400),
+    });
+    expect(scrubbed).toEqual({
+      module: 'guests',
+      action: 'added',
+      pax: 3,
+      is_demo: false,
+      page_path: '/rsvp/submit/:token',
+      api_route: '/Guest/ByEvent/:id',
+      note: 'row :id failed',
+      long: 'x'.repeat(100),
+    });
+  });
+
+  test('guest pages are recognised from their route template', () => {
+    for (const route of ['/rsvp/submit/:token', '/rsvp/share/:token', '/rsvp/:slug', '/qr/lookup/:id']) {
+      expect(isGuestPage(route), route).toBe(true);
+    }
+    for (const route of ['/rsvp', '/app/rsvps', '/login', '/']) {
+      expect(isGuestPage(route), route).toBe(false);
+    }
+  });
+});
+
+// ── Behaviour analytics: Umami ────────────────────────────────────────────────
+
+const UMAMI_HOST = 'http://localhost:5199/umami-e2e';
+const UMAMI_SEND_URL = /\/umami-e2e\/api\/send$/;
+const UMAMI_WEBSITE_ID = '0c5e7d2a-8a4b-4f3e-9d1c-2b6a7e9f0a11';
+
+interface UmamiSend {
+  type: string;
+  payload: {
+    website?: string;
+    hostname?: string;
+    url?: string;
+    title?: string;
+    referrer?: string;
+    name?: string;
+    id?: string;
+    data?: Record<string, unknown>;
+  };
+  body: string;
+  headers: Record<string, string>;
+}
+
+async function enableUmami(page: Page) {
+  await page.addInitScript(
+    ({ host, websiteId }) => {
+      localStorage.setItem('e2e.umamiHost', host);
+      localStorage.setItem('e2e.umamiWebsiteId', websiteId);
+    },
+    { host: UMAMI_HOST, websiteId: UMAMI_WEBSITE_ID },
+  );
+}
+
+/** Answers every Umami send with a session token and keeps the raw body. Register before navigating. */
+async function collectUmami(page: Page): Promise<UmamiSend[]> {
+  const sends: UmamiSend[] = [];
+  await page.route(UMAMI_SEND_URL, async (route) => {
+    const req = route.request();
+    const body = req.postData() ?? '';
+    const parsed = JSON.parse(body) as { type: string; payload: UmamiSend['payload'] };
+    sends.push({ type: parsed.type, payload: parsed.payload, body, headers: req.headers() });
+    await route.fulfill({ status: 200, json: { cache: 'e2e-session-token', sessionId: 's', visitId: 'v' } });
+  });
+  return sends;
+}
+
+const umamiPageViews = (sends: UmamiSend[]) => sends.filter((s) => s.type === 'event' && !s.payload.name);
+const umamiEvents = (sends: UmamiSend[], name: string) => sends.filter((s) => s.payload.name === name);
+
+/** Things that must never be in an Umami request. The website id and the user id are the only GUID-like values allowed. */
+function expectNoUmamiSecrets(sends: UmamiSend[], extra: string[] = []) {
+  for (const { body, payload } of sends) {
+    const allowed = body.split(UMAMI_WEBSITE_ID).join('');
+    expect(allowed, 'no GUID other than the website id').not.toMatch(GUID);
+    expect(body, 'no email address').not.toMatch(EMAIL);
+    expect(body, 'no JWT').not.toContain(MOCK_JWT.slice(0, 20));
+    expect(body, 'no query string').not.toContain('?');
+    expect(payload.title, 'no page title').toBeUndefined();
+    expect(payload.url ?? '', 'a route template, not an address').toMatch(/^\/[A-Za-z0-9:/_-]*$/);
+    for (const secret of extra) expect(body, `no "${secret}"`).not.toContain(secret);
+  }
+}
+
+/** A published design the guest pages can render, so their events fire. */
+const GUEST_DESIGN = {
+  rsvpDesignId: 1,
+  eventGuid: MOCK_EVENT_GUID,
+  eventId: 1,
+  version: 1,
+  isPublished: true,
+  isDraft: false,
+  shareToken: null,
+  design: {
+    blocks: [
+      { id: 'hl1', type: 'headline', title: 'Sarah and Tom', subtitle: 'Save the date', align: 'center', accent: 'text-white' },
+    ],
+    theme: { background: { type: 'color', color: '#0f172a', assetUrl: '' }, accentColor: '#f97316', overlayOpacity: 0.3 },
+    layout: { width: 0, maxHeight: 0 },
+    flowPreset: 'serene',
+    previewModes: ['mobile', 'desktop'],
+  },
+};
+
+test.describe('Behaviour analytics: Umami off by default', () => {
+  test('without a host and website id nothing is sent and no script is added', async ({ page }) => {
+    const requests: string[] = [];
+    page.on('request', (req) => requests.push(req.url()));
+    const sends = await collectUmami(page);
+
+    await gotoAuthenticated(page, '/app/guests');
+    await page.locator('button[title="Edit guest"]').first().click();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.waitForTimeout(1500);
+
+    expect(sends).toHaveLength(0);
+    // (The dev server serves the module itself as /src/utils/umami.ts; that is not a send.)
+    expect(requests.filter((u) => !u.includes('/src/') && /umami|\/api\/send/i.test(u))).toEqual([]);
+    expect(await page.locator('script[src*="umami" i], script[data-website-id]').count()).toBe(0);
+  });
+});
+
+test.describe('Behaviour analytics: Umami on', () => {
+  test('page views carry the route template, module and context; the user is identified by GUID', async ({ page }) => {
+    await enableUmami(page);
+    const sends = await collectUmami(page);
+
+    await gotoAuthenticated(page, '/app/guests');
+    await expect.poll(() => umamiPageViews(sends).some((s) => s.payload.url === '/app/guests')).toBe(true);
+
+    // A full page load reports its page view before the session has been
+    // restored, so this one may be anonymous; the identify call and the
+    // client-side navigation below carry the GUID.
+    const view = umamiPageViews(sends).filter((s) => s.payload.url === '/app/guests').at(-1)!;
+    expect(view.payload).toMatchObject({ website: UMAMI_WEBSITE_ID, hostname: 'localhost' });
+    expect([undefined, MOCK_USER.userGuid]).toContain(view.payload.id);
+    expect(view.payload.data).toMatchObject({
+      module: 'guests',
+      ui_mode: 'planner',
+      is_demo: false,
+      app_version: `${PACKAGE_VERSION}-dev`,
+    });
+
+    // The identify call: the GUID plus role, ui_mode and is_demo, nothing else.
+    await expect.poll(() => sends.some((s) => s.type === 'identify')).toBe(true);
+    const identify = sends.filter((s) => s.type === 'identify').at(-1)!;
+    expect(identify.payload.id).toBe(MOCK_USER.userGuid);
+    expect(identify.payload.data).toEqual({ role: MOCK_USER.role, ui_mode: 'planner', is_demo: false });
+
+    // Client-side navigation with an id in the path and a query string: the
+    // active event is known by now, so weeks_to_event rides along.
+    await clientNavigate(page, `/app/events/${MOCK_EVENT_GUID}/form-fields?eventGuid=${MOCK_EVENT_GUID}`);
+    await expect
+      .poll(() => umamiPageViews(sends).some((s) => s.payload.url === '/app/events/:id/form-fields'))
+      .toBe(true);
+    const fields = umamiPageViews(sends).find((s) => s.payload.url === '/app/events/:id/form-fields')!;
+    expect(fields.payload.id).toBe(MOCK_USER.userGuid);
+    expect(fields.payload.data?.module).toBe('form_fields');
+    expect(fields.payload.data?.weeks_to_event).toBe(weeksToEventBucket(MOCK_EVENT.eventDate));
+    // The session token from the collector's first answer is sent back.
+    expect(fields.headers['x-umami-cache']).toBe('e2e-session-token');
+
+    expectNoUmamiSecrets(sends, [MOCK_EVENT_GUID, MOCK_USER.email]);
+    test.info().annotations.push({ type: 'umami-sample', description: fields.body });
+  });
+
+  test('a guest invite page is never identified and never sends its token or event id', async ({ page }) => {
+    const token = 'guestsecrettoken';
+    await enableUmami(page);
+    const sends = await collectUmami(page);
+
+    // Signed in first, so there is an identity that could leak onto the guest page.
+    await gotoAuthenticated(page, '/app/guests');
+    await expect.poll(() => sends.some((s) => s.type === 'identify')).toBe(true);
+    await overrideApi(page, (url) => /\/RsvpDesign\/share\//i.test(url), {
+      status: 200,
+      json: { isSuccess: true, data: GUEST_DESIGN },
+    });
+
+    await page.goto(`/rsvp/submit/${token}?event=${MOCK_EVENT_GUID}`);
+    // Sends from the previous page can still be in flight, so pick the guest
+    // page's by address. Anything sent from it (an identify or a page view
+    // included) carries that address.
+    const isFromGuestPage = (s: UmamiSend) => (s.payload.url ?? '').startsWith('/rsvp/');
+    await expect.poll(() => umamiEvents(sends.filter(isFromGuestPage), 'rsvp_form_viewed').length).toBe(1);
+    // The session is restored on this page load too; give a late identify time to show.
+    await page.waitForLoadState('networkidle');
+    await page.waitForTimeout(500);
+
+    const onGuestPage = sends.filter(isFromGuestPage);
+    for (const s of onGuestPage) {
+      expect(s.type, 'no identify on a guest page').toBe('event');
+      expect(s.payload.name, 'no page view on a guest page').toBeTruthy();
+      expect(s.payload.id, 'not identified').toBeUndefined();
+      expect(s.headers['x-umami-cache'], 'no session token').toBeUndefined();
+      expect(s.payload.url).toBe('/rsvp/submit/:token');
+    }
+    expectNoUmamiSecrets(onGuestPage, [token, MOCK_EVENT_GUID, 'event=', 'Sarah and Tom', MOCK_USER.userGuid]);
+    test.info().annotations.push({ type: 'umami-sample', description: onGuestPage[0].body });
+  });
+
+  test('signing out clears the identity', async ({ page }) => {
+    await enableUmami(page);
+    const sends = await collectUmami(page);
+
+    await gotoAuthenticated(page, '/app/guests');
+    await expect.poll(() => sends.some((s) => s.type === 'identify')).toBe(true);
+
+    // The sign-in page was visited (and reported) once already, on the way in.
+    const loginViewsBefore = umamiPageViews(sends).filter((s) => s.payload.url === '/login').length;
+    await page.getByRole('button', { name: 'Logout' }).first().click();
+    await page.waitForURL((url) => url.pathname === '/login');
+    await expect
+      .poll(() => umamiPageViews(sends).filter((s) => s.payload.url === '/login').length)
+      .toBe(loginViewsBefore + 1);
+    await page.waitForTimeout(500);
+
+    const loginView = umamiPageViews(sends).filter((s) => s.payload.url === '/login').at(-1)!;
+    const afterLogout = sends.slice(sends.indexOf(loginView));
+    expect(loginView.payload.id).toBeUndefined();
+    expect(loginView.headers['x-umami-cache']).toBeUndefined();
+    expect(afterLogout.filter((s) => s.type === 'identify')).toEqual([]);
   });
 });

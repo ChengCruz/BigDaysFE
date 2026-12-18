@@ -69,6 +69,73 @@ export function scrubPagePath(pathname: string): string {
   return normalizePath(path);
 }
 
+/**
+ * Pages a wedding guest reaches from an invite: no account, and the address
+ * itself is the credential. Matched on the route template (scrubPagePath
+ * output). Analytics never identifies anyone on these pages.
+ */
+export function isGuestPage(routeTemplate: string): boolean {
+  const path = routeTemplate.toLowerCase();
+  return path.startsWith("/rsvp/") || path.startsWith("/qr/lookup/");
+}
+
+// ─── Analytics event parameters ─────────────────────────────────────────────
+
+/** Parameter names that would describe a person or a row, whatever the value looks like. */
+const PERSONAL_PARAM = /(?:^|_)(?:id|ids|guid|email|name|token|phone|jwt|password)$/i;
+const PARAM_NAME = /^[a-z][a-z0-9_]{0,39}$/i;
+const GUID_ANYWHERE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const EMAIL_ANYWHERE = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+const JWT_ANYWHERE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
+const ABSOLUTE_URL = /^https?:\/\//i;
+const MAX_PARAM_LENGTH = 100;
+
+function scrubParamString(value: string): string | undefined {
+  if (EMAIL_ANYWHERE.test(value) || JWT_ANYWHERE.test(value)) return undefined;
+  let text = value;
+  if (ABSOLUTE_URL.test(text)) {
+    try {
+      const url = new URL(text);
+      text = `${url.origin}${scrubPagePath(url.pathname)}`;
+    } catch {
+      return undefined;
+    }
+  } else if (text.startsWith("/")) {
+    text = scrubPagePath(text);
+  }
+  return text.replace(GUID_ANYWHERE, ":id").slice(0, MAX_PARAM_LENGTH);
+}
+
+/**
+ * Event parameters made safe for an analytics sink: flat string, number and
+ * boolean values only, under plain snake_case names.
+ *
+ * - Names that describe a person or a row (`*_id`, `*_name`, `email`, `token`,
+ *   …) are dropped whatever their value.
+ * - A string holding an email address or a JWT is dropped.
+ * - Paths and URLs become route templates (query string and hash dropped), and
+ *   any GUID left in a string becomes ":id".
+ * - Objects, arrays, null, undefined and non-finite numbers are dropped, and
+ *   strings are cut to 100 characters.
+ *
+ * The app's own events only ever carry enums, counts and route templates; this
+ * is what stops a future call site from sending more.
+ */
+export function scrubEventParams(params: Record<string, unknown>): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (!PARAM_NAME.test(key) || PERSONAL_PARAM.test(key)) continue;
+    if (typeof value === "boolean") out[key] = value;
+    else if (typeof value === "number") {
+      if (Number.isFinite(value)) out[key] = value;
+    } else if (typeof value === "string") {
+      const scrubbed = scrubParamString(value);
+      if (scrubbed !== undefined) out[key] = scrubbed;
+    }
+  }
+  return out;
+}
+
 /** Path segments that are always followed by an opaque value (token or slug). */
 const OPAQUE_PARAMETER_MARKERS = new Set(["share", "revoke", "slug"]);
 const ROUTE_WORD = /^[A-Za-z][A-Za-z-]*$/;

@@ -42,6 +42,8 @@ jobs:
           VITE_DEMO_ENABLED=${{ vars.VITE_DEMO_ENABLED }}
           VITE_ERROR_DSN=${{ vars.VITE_ERROR_DSN_STG }}
           VITE_TRACE_HEADER=${{ vars.VITE_TRACE_HEADER_STG }}
+          VITE_UMAMI_HOST=${{ vars.VITE_UMAMI_HOST_STG }}
+          VITE_UMAMI_WEBSITE_ID=${{ vars.VITE_UMAMI_WEBSITE_ID_STG }}
           EOF
 
       - name: Build staging site

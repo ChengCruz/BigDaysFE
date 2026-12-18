@@ -161,7 +161,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // same guid (never the email or name) plus the role, so a crash report says
   // whose session it was without carrying anything personal.
   useEffect(() => {
-    setAnalyticsUser(userGuid);
+    setAnalyticsUser(userGuid, userRole ?? null);
     setErrorUser(userGuid, userRole ?? null);
   }, [userGuid, userRole]);
 

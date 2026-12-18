@@ -21,6 +21,14 @@ interface ImportMetaEnv {
    * every request fails its preflight. See src/api/telemetry.ts.
    */
   readonly VITE_TRACE_HEADER?: string;
+  /**
+   * Base URL of the self-hosted Umami collector, e.g. "https://m.example.com".
+   * Umami is the second analytics sink; it is on only when this AND
+   * VITE_UMAMI_WEBSITE_ID are set. See src/utils/umami.ts.
+   */
+  readonly VITE_UMAMI_HOST?: string;
+  /** The website's id (a UUID) in Umami. See VITE_UMAMI_HOST. */
+  readonly VITE_UMAMI_WEBSITE_ID?: string;
   /** Deployment name used by local .env files ("local", "staging", …). See src/utils/env.ts. */
   readonly VITE_APP_ENV?: string;
   /** Deployment name written by the CI workflows. See src/utils/env.ts. */

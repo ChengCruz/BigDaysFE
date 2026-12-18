@@ -41,6 +41,8 @@ jobs:
           VITE_DEMO_ENABLED=${{ vars.VITE_DEMO_ENABLED }}
           VITE_ERROR_DSN=${{ vars.VITE_ERROR_DSN }}
           VITE_TRACE_HEADER=${{ vars.VITE_TRACE_HEADER }}
+          VITE_UMAMI_HOST=${{ vars.VITE_UMAMI_HOST }}
+          VITE_UMAMI_WEBSITE_ID=${{ vars.VITE_UMAMI_WEBSITE_ID }}
           EOF
 
       - name: Build production site
