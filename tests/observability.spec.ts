@@ -979,4 +979,88 @@ test.describe('Behaviour analytics: Umami on', () => {
     expect(loginView.headers['x-umami-cache']).toBeUndefined();
     expect(afterLogout.filter((s) => s.type === 'identify')).toEqual([]);
   });
+
+  test('rage_click fires once per burst, with the module and never the element text', async ({ page }) => {
+    await enableUmami(page);
+    const sends = await collectUmami(page);
+    await gotoAuthenticated(page, '/app/guests');
+
+    // A button that does nothing, labelled like a guest, and a stepper button.
+    await page.evaluate(() => {
+      for (const [id, text] of [['e2e-dead', 'Sarah Lee'], ['e2e-plus', '+']]) {
+        const button = document.createElement('button');
+        button.id = id;
+        button.textContent = text;
+        button.style.cssText = 'position:fixed;top:4px;left:4px;z-index:9999';
+        if (id === 'e2e-plus') button.style.left = '200px';
+        document.body.appendChild(button);
+      }
+    });
+
+    // Stepper first: rapid clicks there are normal use.
+    await page.locator('#e2e-plus').click({ clickCount: 6, delay: 30 });
+    // Five quick clicks on the dead button: one burst, one event.
+    await page.locator('#e2e-dead').click({ clickCount: 5, delay: 30 });
+    await expect.poll(() => umamiEvents(sends, 'rage_click').length).toBe(1);
+
+    // After a quiet second, a new burst is a new event (and the positive control
+    // proving the stepper burst above had every chance to be sent).
+    await page.waitForTimeout(1200);
+    await page.locator('#e2e-dead').click({ clickCount: 3, delay: 30 });
+    await expect.poll(() => umamiEvents(sends, 'rage_click').length).toBe(2);
+    await page.waitForTimeout(500);
+    expect(umamiEvents(sends, 'rage_click')).toHaveLength(2);
+
+    for (const event of umamiEvents(sends, 'rage_click')) {
+      expect(event.payload.url).toBe('/app/guests');
+      expect(event.payload.id).toBe(MOCK_USER.userGuid);
+      expect(event.payload.data).toMatchObject({ module: 'guests', element: 'button' });
+      expect(event.body).not.toContain('Sarah');
+      expect(event.body).not.toContain('e2e-dead');
+    }
+  });
+
+  test('form_abandoned fires once when a changed form is closed without saving', async ({ page }) => {
+    await enableUmami(page);
+    const sends = await collectUmami(page);
+    await gotoAuthenticated(page, '/app/guests');
+
+    const editFirstGuest = async () => {
+      await page.locator('button[title="Edit guest"]').first().click();
+      return page.locator('form').filter({ has: page.getByRole('button', { name: 'Save Changes' }) });
+    };
+
+    // 1. Opened, changed, cancelled: abandoned.
+    let form = await editFirstGuest();
+    await form.locator('input[type="text"]').first().fill('Changed name');
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await expect.poll(() => umamiEvents(sends, 'form_abandoned').length).toBe(1);
+
+    // 2. Opened and cancelled without a change: not abandoned.
+    form = await editFirstGuest();
+    await form.getByRole('button', { name: 'Cancel' }).click();
+
+    // 3. Opened, changed, saved: not abandoned.
+    form = await editFirstGuest();
+    await form.locator('input[type="text"]').first().fill('Saved name');
+    await form.getByRole('button', { name: 'Save Changes' }).click();
+    await expect(form).toBeHidden();
+
+    // 4. Positive control: once this one arrives, 2 and 3 would have too.
+    form = await editFirstGuest();
+    await form.locator('textarea').fill('A note');
+    await form.getByRole('button', { name: 'Cancel' }).click();
+    await expect.poll(() => umamiEvents(sends, 'form_abandoned').length).toBe(2);
+    await page.waitForTimeout(300);
+
+    const abandoned = umamiEvents(sends, 'form_abandoned');
+    expect(abandoned).toHaveLength(2);
+    for (const event of abandoned) {
+      expect(event.payload.data).toMatchObject({ module: 'guests', form: 'guest_form' });
+      expect(event.payload.url).toBe('/app/guests');
+      expect(event.body).not.toContain('Changed name');
+      expect(event.body).not.toContain('A note');
+    }
+    expectNoUmamiSecrets(sends, [MOCK_EVENT_GUID]);
+  });
 });

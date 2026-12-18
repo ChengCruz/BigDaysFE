@@ -8,6 +8,7 @@ import { Modal } from "../../molecules/Modal";
 import { FormField } from "../../molecules/FormField";
 import { Button } from "../../atoms/Button";
 import toast from "react-hot-toast";
+import { useFormAbandonTracking } from "../../../utils/useFormAbandonTracking";
 
 const COUNTRY_CODES = [
   { code: "+60", label: "🇲🇾 +60" },
@@ -104,6 +105,19 @@ export const GuestFormModal: React.FC<Props> = ({
     }
   }, [isOpen, guest]);
 
+  // Analytics only (form_abandoned): unsaved changes compared with what the
+  // effect above loads. Reads the same fields; changes nothing.
+  const initialPhone = parsePhoneNo(guest?.phoneNo || "");
+  const isDirty =
+    guestName !== (guest ? guest.name || guest.guestName || "" : "") ||
+    countryCode !== initialPhone.countryCode ||
+    phoneNumber !== initialPhone.phoneNumber ||
+    pax !== (guest ? guest.pax ?? guest.noOfPax ?? 1 : 1) ||
+    flag !== (guest ? guest.flag || guest.guestType || "Family" : "Family") ||
+    notes !== (guest ? guest.notes || guest.remarks || "" : "") ||
+    tableId !== (guest ? guest.tableId || "" : "");
+  const { markSaved } = useFormAbandonTracking("guests", "guest_form", { open: isOpen, isDirty });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -140,6 +154,7 @@ export const GuestFormModal: React.FC<Props> = ({
         });
         toast.success(`${guestName} created successfully`);
       }
+      markSaved();
       onClose();
     };
 

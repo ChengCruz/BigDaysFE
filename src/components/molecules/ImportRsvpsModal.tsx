@@ -9,6 +9,7 @@ import { useCreateRsvp, useUpdateRsvp, type Rsvp } from "../../api/hooks/useRsvp
 import type { FormFieldConfig } from "../../api/hooks/useFormFieldsApi";
 import { trackAction } from "../../utils/analytics";
 import { reportError } from "../../utils/errorReporting";
+import { useFormAbandonTracking } from "../../utils/useFormAbandonTracking";
 
 interface ParsedRow {
   guestName: string;
@@ -71,6 +72,12 @@ export const ImportRsvpsModal: React.FC<Props> = ({
   const [progress, setProgress] = useState(0);
   const [isImporting, setIsImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Analytics only (form_abandoned): a file was read but not imported.
+  const { markSaved } = useFormAbandonTracking("rsvps", "rsvp_import", {
+    open: isOpen,
+    isDirty: parsedRows.length > 0 || skippedCount > 0,
+  });
 
   const handleClose = () => {
     if (isImporting) return;
@@ -277,6 +284,7 @@ export const ImportRsvpsModal: React.FC<Props> = ({
       }
 
       toast.success(`Imported ${success} of ${parsedRows.length} rows`);
+      markSaved();
       onImportComplete();
       handleClose();
     } finally {
