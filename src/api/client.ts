@@ -6,7 +6,7 @@ import { AuthEndpoints } from "./endpoints";
 import { installDemoAdapter } from "../demo";
 import { reportApiFailure } from "../utils/maintenance";
 import { trackEvent } from "../utils/analytics";
-import { applyTraceHeader, recordApiFailure, recordApiRefusal } from "./telemetry";
+import { applyClientHeaders, applyTraceHeader, recordApiFailure, recordApiRefusal } from "./telemetry";
 
 /** Author sent on calls made before login, when there is no JWT to derive one from. */
 const ANONYMOUS_AUTHOR = "anonymous";
@@ -38,6 +38,9 @@ client.interceptors.request.use(cfg => {
   // Opt-in W3C trace header (VITE_TRACE_HEADER). Off by default because the
   // backend's CORS config does not allow it yet; see api/telemetry.ts.
   applyTraceHeader(cfg);
+  // X-Client-Version and X-Ui-Mode for the request log, behind the same flag
+  // and for the same reason; only ever to our own API.
+  applyClientHeaders(cfg);
   return cfg;
 });
 

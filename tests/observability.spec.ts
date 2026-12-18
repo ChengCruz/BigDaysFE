@@ -317,7 +317,7 @@ test.describe('Observability: off by default', () => {
     expect(requests.filter((u) => /sentry|\/api\/\d+\/envelope\//i.test(u))).toEqual([]);
   });
 
-  test('no flag: API requests carry no traceparent header', async ({ page }) => {
+  test('no flag: API requests carry no traceparent, client version or UI mode header', async ({ page }) => {
     const apiRequests: Request[] = [];
     page.on('request', (req) => {
       if (req.url().includes('/__mock_api__/')) apiRequests.push(req);
@@ -328,7 +328,10 @@ test.describe('Observability: off by default', () => {
     // networkidle can settle before the app has booted, so wait for the calls.
     await expect.poll(() => apiRequests.length).toBeGreaterThan(3);
     for (const req of apiRequests) {
-      expect((await req.allHeaders())['traceparent'], req.url()).toBeUndefined();
+      const headers = await req.allHeaders();
+      expect(headers['traceparent'], req.url()).toBeUndefined();
+      expect(headers['x-client-version'], req.url()).toBeUndefined();
+      expect(headers['x-ui-mode'], req.url()).toBeUndefined();
     }
   });
 });
@@ -552,6 +555,55 @@ test.describe('Observability: trace header', () => {
       .map((e) => e.tags?.trace_id);
     expect(reported.length).toBeGreaterThan(0);
     for (const id of reported) expect(sent).toContain(id);
+  });
+
+  test('with the flag, API requests also carry the client version and the UI mode', async ({ page }) => {
+    await enableReporting(page, { traceHeader: true });
+    const sent: { url: string; version?: string; uiMode?: string }[] = [];
+    page.on('request', (req) => {
+      if (!req.url().includes('/__mock_api__/')) return;
+      const headers = req.headers();
+      sent.push({ url: req.url(), version: headers['x-client-version'], uiMode: headers['x-ui-mode'] });
+    });
+
+    // A member, so the UI mode is the non-default "couple".
+    await gotoAuthenticatedAsMember(page, '/app/guests');
+    await expect.poll(() => sent.filter((s) => /\/Guest\/ByEvent\//i.test(s.url)).length).toBeGreaterThan(0);
+
+    for (const s of sent) {
+      expect(s.version, s.url).toBe(`${PACKAGE_VERSION}-dev`);
+      // Calls made before the UI mode is known (the first render) go without it.
+      if (s.uiMode !== undefined) expect(['couple', 'planner'], s.url).toContain(s.uiMode);
+    }
+    const guestCalls = sent.filter((s) => /\/Guest\/ByEvent\//i.test(s.url));
+    for (const s of guestCalls) expect(s.uiMode, s.url).toBe('couple');
+  });
+
+  test('the client headers are never sent to another host', async ({ page }) => {
+    await enableReporting(page, { traceHeader: true });
+    const thirdParty: Record<string, string>[] = [];
+    const cors = {
+      'Access-Control-Allow-Origin': 'http://localhost:5199',
+      'Access-Control-Allow-Credentials': 'true',
+      // Listed rather than "*", which means nothing for a credentialed request.
+      'Access-Control-Allow-Headers': 'authorization, apikey, author, content-type, traceparent, x-client-version, x-ui-mode',
+      'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    };
+    await page.route('https://third-party.example/**', async (route) => {
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      thirdParty.push(route.request().headers());
+      await route.fulfill({ status: 200, headers: cors, json: {} });
+    });
+
+    await gotoAuthenticated(page, '/app/guests');
+    // The app's own axios client, pointed at an absolute third-party URL.
+    // (A string, so the dynamic import reaches the browser untouched by the spec's transpiler.)
+    await page.evaluate(
+      "import('/src/api/client.ts').then((m) => m.default.get('https://third-party.example/ping')).catch(() => undefined)",
+    );
+    await expect.poll(() => thirdParty.length).toBe(1);
+    expect(thirdParty[0]['x-client-version']).toBeUndefined();
+    expect(thirdParty[0]['x-ui-mode']).toBeUndefined();
   });
 });
 

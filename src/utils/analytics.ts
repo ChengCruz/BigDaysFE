@@ -145,6 +145,11 @@ export function setAnalyticsContext(next: { ui_mode: string; is_demo: boolean })
   ambient.is_demo = next.is_demo;
 }
 
+/** The UI mode analytics reports as `ui_mode`, once UiModeProvider has said; undefined before. */
+export function getAnalyticsUiMode(): string | undefined {
+  return ambient.ui_mode;
+}
+
 /**
  * Ties this browser to an account, so a visitor who browsed anonymously and
  * signed up later is one user rather than two. Pass the user GUID — never an

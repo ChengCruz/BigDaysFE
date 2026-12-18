@@ -12,6 +12,11 @@
 // backend lists `traceparent` in Access-Control-Allow-Headers, sending it would
 // make every request fail preflight (docs/OBSERVABILITY.md §6.2).
 //
+// The same flag gates two more headers for the backend's request log,
+// `X-Client-Version` (the build version) and `X-Ui-Mode` (couple or planner, as
+// analytics reports it). They change the preflight in exactly the same way, so
+// one switch, and one staging check of the CORS policy, covers all three.
+//
 // Privacy: only the route TEMPLATE, the method, the status and the trace id leave
 // this file. Never the URL, the query string, a header, or either body; guest
 // invite links put tokens in the path, and response bodies carry user data.
@@ -20,7 +25,8 @@
 // working API call into a failed one, so each entry point swallows its own errors.
 
 import type { AxiosResponse, InternalAxiosRequestConfig } from "axios";
-import { trackEvent } from "../utils/analytics";
+import { getAnalyticsUiMode, trackEvent } from "../utils/analytics";
+import { APP_VERSION } from "../utils/appVersion";
 import { reportError, markReported } from "../utils/errorReporting";
 import { apiRouteTemplate, newTraceParent, traceIdFromHeader } from "../utils/routeTemplates";
 import { e2eFlag } from "../utils/e2e";
@@ -35,7 +41,10 @@ export interface ApiFailureInfo {
   at: number; // Date.now()
 }
 
-/** True when VITE_TRACE_HEADER === "true", or e2eFlag("traceHeader") === "1" in test mode. */
+/**
+ * True when VITE_TRACE_HEADER === "true", or e2eFlag("traceHeader") === "1" in
+ * test mode. Gates traceparent, X-Client-Version and X-Ui-Mode alike.
+ */
 export const traceHeaderEnabled: boolean =
   import.meta.env.VITE_TRACE_HEADER === "true" || e2eFlag("traceHeader") === "1";
 
@@ -50,6 +59,45 @@ export function applyTraceHeader(config: InternalAxiosRequestConfig): void {
     config.headers["traceparent"] = newTraceParent().header;
   } catch {
     // No crypto.getRandomValues (very old browser): send the request untraced.
+  }
+}
+
+/** Origin of a URL resolved against the page, or undefined when it cannot be parsed. */
+function originOf(url: string | undefined, base: string): string | undefined {
+  try {
+    return new URL(url ?? "", base).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where this app's API lives: VITE_API_BASE, or the page itself when unset. */
+const ownApiOrigin: string | undefined =
+  typeof window === "undefined" ? undefined : originOf(import.meta.env.VITE_API_BASE, window.location.href);
+
+/** True when the request goes to our own API, judged by origin after axios's baseURL rules. */
+function isOwnApiRequest(config: InternalAxiosRequestConfig): boolean {
+  if (!ownApiOrigin) return false;
+  const base = originOf(config.baseURL, window.location.href);
+  if (!base) return false;
+  // An absolute config.url replaces the baseURL, as axios does.
+  return originOf(config.url, `${base}/`) === ownApiOrigin;
+}
+
+/**
+ * Adds X-Client-Version and X-Ui-Mode for the backend's request log, when the
+ * trace header flag is on and the request goes to our own API. Never to another
+ * host. X-Ui-Mode is left out until UiModeProvider has reported a mode.
+ */
+export function applyClientHeaders(config: InternalAxiosRequestConfig): void {
+  if (!traceHeaderEnabled) return;
+  try {
+    if (!isOwnApiRequest(config)) return;
+    config.headers["X-Client-Version"] = APP_VERSION;
+    const uiMode = getAnalyticsUiMode();
+    if (uiMode) config.headers["X-Ui-Mode"] = uiMode;
+  } catch {
+    // Never let telemetry break the request.
   }
 }
 

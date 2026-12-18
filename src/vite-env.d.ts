@@ -15,8 +15,9 @@ interface ImportMetaEnv {
    */
   readonly VITE_ERROR_DSN?: string;
   /**
-   * Only the exact string "true" adds a W3C `traceparent` header to API calls.
-   * Off by default: the backend's CORS policy must allow the header first, or
+   * Only the exact string "true" adds a W3C `traceparent` header to API calls,
+   * plus `X-Client-Version` and `X-Ui-Mode` on calls to our own API.
+   * Off by default: the backend's CORS policy must allow the headers first, or
    * every request fails its preflight. See src/api/telemetry.ts.
    */
   readonly VITE_TRACE_HEADER?: string;
