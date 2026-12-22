@@ -13,7 +13,7 @@
  * "simplifies" the meter back onto occupiedSeats/totalSeats, these tests fail.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { gotoAuthenticated, mockApi, MOCK_DASHBOARD } from './helpers';
+import { gotoAuthenticated, mockApi, MOCK_DASHBOARD, MOCK_EVENT } from './helpers';
 
 /** Force couple mode before the app boots; UiModeContext reads it once, at mount. */
 async function forceCoupleMode(page: Page) {
@@ -68,12 +68,12 @@ test.describe('Couple Home: the day', () => {
   test('shows the readiness ring from checklistStats', async ({ page }) => {
     // 9 of 15 done = 60%, 6 remaining. Both come from the dashboard payload;
     // Home must not fetch /Checklist/ByEvent to work this out.
-    await expect(page.locator("text=You’re 60% ready")).toBeVisible();
+    await expect(page.locator("text=9/15 tasks done")).toBeVisible();
     await expect(page.locator('text=6 things left before the big day.')).toBeVisible();
   });
 
   test('the ring links to the checklist', async ({ page }) => {
-    await page.click("text=You’re 60% ready");
+    await page.click("text=9/15 tasks done");
     await expect(page).toHaveURL(/\/app\/checklist/);
   });
 
@@ -194,7 +194,7 @@ test.describe('Couple Home: the next action changes with the data', () => {
       checklistStats: { totalItems: 0, completedItems: 0, remainingItems: 0, percentComplete: 0 },
     });
     await expect(page.locator('text=Start your checklist')).toBeVisible();
-    await expect(page.locator('text=0% ready')).toBeHidden();
+    await expect(page.locator('text=tasks done')).toBeHidden();
   });
 
   test('survives a backend that predates checklistStats', async ({ page }) => {
@@ -216,6 +216,172 @@ test.describe('Couple Home: the next action changes with the data', () => {
     });
     await expect(page.locator("text=It's today").first()).toBeVisible();
     await expect(page.locator('button:has-text("Open check-in")')).toBeVisible();
+  });
+});
+
+/**
+ * Pins today's priority ladder before the invite branch is split by design
+ * state. Each case sets up TWO competing conditions and asserts the higher rung
+ * wins, so reordering the ladder fails here rather than in production.
+ *   day_passed > today > invite_first_guests > add_first_table > seat_parties
+ *   > chase_rsvps > over_budget > on_track
+ */
+test.describe('Couple Home: priority ladder is pinned', () => {
+  const isoOffset = (days: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const noRsvps = {
+    totalRsvpsReceived: 0,
+    comingCount: 0,
+    notComingCount: 0,
+    pendingCount: 0,
+    totalGuestsConfirmed: 0,
+  };
+  const everythingWrong = {
+    ...MOCK_DASHBOARD,
+    rsvpStats: { ...MOCK_DASHBOARD.rsvpStats, ...noRsvps, pendingCount: 4 },
+    tableStats: { ...MOCK_DASHBOARD.tableStats, totalTables: 0, assignedGuests: 0, unassignedGuests: 6 },
+    budgetStats: { ...MOCK_DASHBOARD.budgetStats, spentPercentage: 130, status: 2 },
+  };
+
+  test('day passed beats every outstanding task', async ({ page }) => {
+    await gotoCoupleHome(page, {
+      ...everythingWrong,
+      eventStats: { ...MOCK_DASHBOARD.eventStats, eventDate: isoOffset(-3) },
+    });
+    await expect(page.getByText('Your big day has passed')).toBeVisible();
+    await expect(page.getByText('Invite your first guests')).toBeHidden();
+    await expect(page.getByText('Add your first table')).toBeHidden();
+  });
+
+  test('today beats an empty guest list', async ({ page }) => {
+    await gotoCoupleHome(page, {
+      ...everythingWrong,
+      eventStats: { ...MOCK_DASHBOARD.eventStats, eventDate: isoOffset(0) },
+    });
+    await expect(page.getByText("It's today").first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /Open check-in/ })).toBeVisible();
+    await expect(page.getByText('Invite your first guests')).toBeHidden();
+  });
+
+  test('no replies beats add-a-table and seating', async ({ page }) => {
+    await gotoCoupleHome(page, everythingWrong);
+    await expect(page.getByText('Invite your first guests')).toBeVisible();
+    await expect(page.getByText('Add your first table')).toBeHidden();
+  });
+
+  test('first table beats seating', async ({ page }) => {
+    await gotoCoupleHome(page, {
+      ...MOCK_DASHBOARD,
+      tableStats: { ...MOCK_DASHBOARD.tableStats, totalTables: 0, assignedGuests: 0, unassignedGuests: 6 },
+    });
+    await expect(page.getByText('Add your first table')).toBeVisible();
+    await expect(page.getByText(/still need a seat/)).toBeHidden();
+  });
+
+  test('seating beats chasing replies and budget', async ({ page }) => {
+    await gotoCoupleHome(page, {
+      ...MOCK_DASHBOARD,
+      budgetStats: { ...MOCK_DASHBOARD.budgetStats, spentPercentage: 130, status: 2 },
+    });
+    await expect(page.getByText('5 parties still need a seat')).toBeVisible();
+    await expect(page.getByText(/still waiting on a reply/)).toBeHidden();
+    await expect(page.getByText("You're over budget")).toBeHidden();
+  });
+
+  test('chasing replies beats the budget warning', async ({ page }) => {
+    await gotoCoupleHome(page, {
+      ...MOCK_DASHBOARD,
+      tableStats: { ...MOCK_DASHBOARD.tableStats, assignedGuests: 40, unassignedGuests: 0 },
+      budgetStats: { ...MOCK_DASHBOARD.budgetStats, spentPercentage: 130, status: 2 },
+    });
+    await expect(page.getByText('10 invites are still waiting on a reply')).toBeVisible();
+    await expect(page.getByText("You're over budget")).toBeHidden();
+  });
+});
+
+/**
+ * The invite branch (no replies yet) follows what the server says about the
+ * invitation design. Unknown is never read as "none".
+ */
+test.describe('Couple Home: invitation state when nobody has replied', () => {
+  const noReplies = {
+    ...MOCK_DASHBOARD,
+    rsvpStats: {
+      ...MOCK_DASHBOARD.rsvpStats,
+      totalRsvpsReceived: 0, comingCount: 0, notComingCount: 0, pendingCount: 0, totalGuestsConfirmed: 0,
+    },
+    tableStats: { ...MOCK_DASHBOARD.tableStats, assignedGuests: 0, unassignedGuests: 0 },
+  };
+  const designBody = (published: boolean) => ({
+    isSuccess: true,
+    data: {
+      rsvpDesignId: 1, eventId: 1, version: 2, isPublished: published, isDraft: !published,
+      design: {
+        blocks: [{ id: 'hl1', type: 'headline', title: 'Hello', align: 'center' }],
+        theme: { background: { type: 'color', color: '#0f172a', assetUrl: '' }, accentColor: '#f97316', overlayOpacity: 0.3 },
+        layout: { width: 393, maxHeight: 0 },
+        flowPreset: 'serene',
+      },
+    },
+  });
+
+  async function withDesign(page: Page, handler: (route: import('@playwright/test').Route) => Promise<void>, event?: Record<string, unknown>) {
+    await forceCoupleMode(page);
+    await gotoAuthenticated(page, '/app/dashboard');
+    await page.route('**/__mock_api__/**', async (route) => {
+      const url = route.request().url();
+      if (/\/Dashboard\/Summary\//i.test(url)) return route.fulfill({ status: 200, json: { isSuccess: true, data: noReplies } });
+      if (/\/RsvpDesign\//i.test(url) && route.request().method() === 'GET') return handler(route);
+      if (event && /\/event\/GetEventsListByUser/i.test(url)) return route.fulfill({ status: 200, json: { isSuccess: true, data: [event] } });
+      return route.fallback();
+    });
+    await page.reload();
+  }
+
+  test('confirmed no design offers Create invitation', async ({ page }) => {
+    await withDesign(page, (r) => r.fulfill({ status: 404, json: { isSuccess: false, statusCode: 404 } }));
+    await expect(page.getByRole('button', { name: /Create invitation/ })).toBeVisible();
+  });
+
+  test('a saved draft offers Continue editing', async ({ page }) => {
+    await withDesign(page, (r) => r.fulfill({ status: 200, json: designBody(false) }));
+    await expect(page.getByRole('button', { name: /Continue editing/ })).toBeVisible();
+  });
+
+  test('published with a slug offers the real guest link and never claims it was sent', async ({ page }) => {
+    await withDesign(page, (r) => r.fulfill({ status: 200, json: designBody(true) }), { ...MOCK_EVENT, slug: 'our-day' });
+    const link = page.getByRole('link', { name: /View guest link/ });
+    await expect(link).toHaveAttribute('href', /\/rsvp\/our-day$/);
+    await expect(link).toHaveAttribute('rel', /noopener/);
+    await expect(page.getByText(/has been sent|sent to/i)).toHaveCount(0);
+  });
+
+  test('published without a slug falls back to Open designer', async ({ page }) => {
+    await withDesign(page, (r) => r.fulfill({ status: 200, json: designBody(true) }), { ...MOCK_EVENT, slug: undefined });
+    await expect(page.getByRole('button', { name: /Open designer/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /View guest link/ })).toHaveCount(0);
+  });
+
+  test('a failed design check keeps the usual action and offers a Retry', async ({ page }) => {
+    await withDesign(page, (r) => r.fulfill({ status: 500, json: { isSuccess: false } }));
+    await expect(page.getByRole('button', { name: /Start inviting/ })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Create invitation/ })).toHaveCount(0);
+  });
+
+  test('a failed dashboard keeps the hero and offers a section Retry', async ({ page }) => {
+    await forceCoupleMode(page);
+    await gotoAuthenticated(page, '/app/dashboard');
+    await page.route('**/__mock_api__/**', async (route) => {
+      if (/\/Dashboard\/Summary\//i.test(route.request().url())) return route.fulfill({ status: 500, json: { isSuccess: false } });
+      return route.fallback();
+    });
+    await page.reload();
+    await expect(page.locator('h1:has-text("Test Wedding")')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('alert').getByRole('button', { name: 'Retry' })).toBeVisible();
   });
 });
 

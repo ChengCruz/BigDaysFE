@@ -86,6 +86,7 @@ function AppLayout() {
 import EventsPage from "../components/pages/Events/EventsPage";
 // import EventFormModal from "../components/molecules/EventFormModal";
 import EditEventModal from "../components/pages/Events/EditEventModal";
+import NewEventModal from "../components/pages/Events/NewEventModal";
 
 import RsvpsPage from "../components/pages/RSVPs/RsvpsPage";
 import RsvpDesignV3Page from "../components/pages/RSVPs/RsvpDesignV3Page";
@@ -176,7 +177,6 @@ import CoupleHomePage from "../components/pages/Dashboard/CoupleHomePage";
 
 import RSVPPublicPage from "../components/pages/Public/RSVPPublic/RSVPPublicPage";
 import RsvpBySlugPage from "../components/pages/Public/RSVPPublic/RsvpBySlugPage";
-import { EventFormModal } from "../components/molecules/EventFormModal";
 import { NewRsvpModal } from "../components/pages/RSVPs/NewRsvpModal";
 import { EditRsvpModal } from "../components/pages/RSVPs/EditRsvpModal";
 import { TableFormModal } from "../components/molecules/TableFormModal";
@@ -252,10 +252,7 @@ export default function AppRoutes() {
         {/* EVENTS */}
         <Route path="events" element={<Outlet />}>
           <Route index element={<EventsPage />} />
-          <Route
-            path="new"
-            element={<EventFormModal isOpen onClose={() => navigate(-1)} />}
-          />
+          <Route path="new" element={<NewEventModal />} />
           <Route path=":id/edit" element={<EditEventModal />} />
           <Route path=":id/form-fields" element={<FormFieldsRoute />} />
         </Route>

@@ -84,6 +84,20 @@ export function useEventApi(id: string, opts?: { enabled?: boolean }) {
 }
 
 /**
+ * The new event's GUID out of a Create response. The backend answers
+ * ApiResponse<Guid>, so `data` is the bare GUID string; an event object is
+ * accepted too in case the shape ever widens. Undefined when it cannot be read,
+ * so a caller never selects a guess.
+ */
+export function createdEventGuid(res: unknown): string | undefined {
+  const data = (res as { data?: unknown } | null | undefined)?.data;
+  if (typeof data === "string" && data.trim()) return data.trim();
+  const obj = data as { eventGuid?: unknown } | null | undefined;
+  if (obj && typeof obj.eventGuid === "string" && obj.eventGuid) return obj.eventGuid;
+  return undefined;
+}
+
+/**
  * Create event
  */
 export function useCreateEvent() {
@@ -103,9 +117,12 @@ export function useCreateEvent() {
       return res.data;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["events"] });
       trackEvent("event_created");
       trackAction("events", "created");
+      // Returned so mutateAsync resolves only after the events list has been
+      // refetched. The caller selects the new GUID next, and EventContext
+      // clears a selected id that is missing from the list it holds.
+      return qc.invalidateQueries({ queryKey: ["events"] });
     },
   });
 }

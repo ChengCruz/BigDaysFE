@@ -140,7 +140,7 @@ test.describe('Demo mode', () => {
     await enterDemo(page);
     await page.goto('/app/dashboard');
     // 4 of 10 seeded tasks done.
-    await expect(page.getByText(/40% ready/i)).toBeVisible();
+    await expect(page.getByText(/4\/10 tasks done/i)).toBeVisible();
     await expect(page.getByText(/6 things left/i)).toBeVisible();
   });
 
@@ -338,7 +338,7 @@ test.describe('Demo gates', () => {
     await enterDemo(page);
     await page.goto('/app/form-fields');
 
-    await page.getByRole('button', { name: /Add a question/i }).first().click();
+    await page.getByRole('button', { name: /Add question/i }).first().click();
     await expect(page.getByText(/Create a free account to ask your own questions/i)).toBeVisible();
     await page.getByRole('button', { name: /Keep looking around/i }).click();
 
