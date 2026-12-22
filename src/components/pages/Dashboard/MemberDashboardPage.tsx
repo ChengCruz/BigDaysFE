@@ -308,7 +308,7 @@ export default function MemberDashboardPage() {
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">Add RSVP</span>
             </button>
             <a
-              href="/app/rsvps/designer-v3"
+              href="/app/rsvps/designer"
               target="_blank"
               rel="noopener noreferrer"
               className="flex flex-col items-center gap-2 p-4 rounded-xl bg-gradient-to-br from-primary/5 to-secondary/10 border border-primary/15 hover:border-primary/30 hover:shadow-md transition group"

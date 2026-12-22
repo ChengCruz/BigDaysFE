@@ -50,7 +50,9 @@ export default function LoginPage() {
   const rawFrom = (location.state as any)?.from?.pathname || "/app";
   const FULLSCREEN_FALLBACKS: Record<string, string> = {
     "/app/tables/fullscreen": "/app/tables",
+    "/app/rsvps/designer": "/app/events",
     "/app/rsvps/designer-v3": "/app/events",
+    "/app/rsvps/designer-v4": "/app/events",
   };
   const from = FULLSCREEN_FALLBACKS[rawFrom] ?? rawFrom;
 

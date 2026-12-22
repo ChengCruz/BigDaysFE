@@ -89,6 +89,8 @@ import EditEventModal from "../components/pages/Events/EditEventModal";
 
 import RsvpsPage from "../components/pages/RSVPs/RsvpsPage";
 import RsvpDesignV3Page from "../components/pages/RSVPs/RsvpDesignV3Page";
+import RsvpDesignV4Page from "../components/pages/RSVPs/RsvpDesignV4Page";
+import { RsvpDesignDispatcher, DesignerVersionGuard } from "../components/pages/RSVPs/RsvpDesignRouting";
 import RsvpSharePreviewPage from "../components/pages/RSVPs/RsvpSharePreviewPage";
 // import RsvpDetail from "../components/pages/RSVPs/RsvpDetail";
 // import rsvp from "../components/pages/RSVPs/NewRsvpModal";
@@ -264,7 +266,9 @@ export default function AppRoutes() {
         {/* RSVPs (no :eventId in the URL) */}
         <Route path="rsvps" element={<Outlet />}>
           <Route index element={<RsvpsPage />} />
-          <Route path="designer-v3" element={<RsvpDesignV3Page />} />
+          <Route path="designer" element={<RsvpDesignDispatcher />} />
+          <Route path="designer-v3" element={<DesignerVersionGuard expected={3}><RsvpDesignV3Page /></DesignerVersionGuard>} />
+          <Route path="designer-v4" element={<DesignerVersionGuard expected={4}><RsvpDesignV4Page /></DesignerVersionGuard>} />
           <Route path="new" element={<NewRsvpModal />} />
           <Route path=":id/edit" element={<EditRsvpModal />} />
         </Route>
