@@ -226,7 +226,11 @@ export const FloorTableItem: React.FC<Props> = ({
   const assigned = expandedGuests.length;
 
   const availableSeats = capacity - assigned;
-  const canAcceptDrop = draggedGuest ? draggedGuest.pax <= availableSeats : true;
+  // Over-capacity seating is allowed: a drop is never refused, but we warn (red + text) when it would overfill.
+  const draggedAlreadyHere = draggedGuest ? assignedGuests.some((g) => g.id === draggedGuest.id) : false;
+  const dropTotal = draggedGuest ? (draggedAlreadyHere ? assigned : assigned + (draggedGuest.pax || 1)) : assigned;
+  const dropOver = !!draggedGuest && dropTotal > capacity;
+  const canAcceptDrop = !dropOver;
 
   const seats = seatPositions(shape, Math.max(capacity, assigned), item.width, item.height);
 
@@ -377,7 +381,7 @@ export const FloorTableItem: React.FC<Props> = ({
                 ? "0 10px 28px rgba(239, 68, 68, 0.3)"
                 : "0 4px 12px rgba(0, 0, 0, 0.08)",
           transition: "box-shadow 0.2s, outline 0.15s",
-          opacity: draggedGuest && !canAcceptDrop && !isDragOver ? 0.55 : 1,
+          opacity: 1,
         }}
       >
         {item.height > 95 && <div className="flowers">❧ ✿ ❧</div>}
@@ -387,7 +391,11 @@ export const FloorTableItem: React.FC<Props> = ({
         </strong>
         <small>
           {assigned}/{capacity} ·{" "}
-          {availableSeats < 0 ? -availableSeats + " over" : availableSeats ? availableSeats + " free" : "Full"}
+          {availableSeats < 0
+            ? "\u26a0 Over by " + -availableSeats
+            : availableSeats
+              ? availableSeats + " free"
+              : "Full"}
         </small>
         {seats.map((p, i) => {
           const x = p.x + SEAT_HALF,
@@ -433,9 +441,9 @@ export const FloorTableItem: React.FC<Props> = ({
             zIndex: 150,
           }}
         >
-          {canAcceptDrop
-            ? `Drop to assign (${draggedGuest.pax} pax → ${assigned + draggedGuest.pax}/${capacity})`
-            : `Not enough seats: need ${draggedGuest.pax}, ${Math.max(0, availableSeats)} open`}
+          {dropOver
+            ? `\u26a0 Over capacity (${dropTotal}/${capacity})`
+            : `Drop to assign (${draggedGuest.pax} pax → ${dropTotal}/${capacity})`}
         </div>
       )}
 
@@ -495,7 +503,7 @@ export const FloorTableItem: React.FC<Props> = ({
                 {(() => {
                   const pct = capacity > 0 ? Math.min(100, (assigned / capacity) * 100) : 0;
                   const full = assigned >= capacity;
-                  const barColor = full ? "#16a34a" : pct >= 75 ? "#4f46e5" : "#6366f1";
+                  const barColor = assigned > capacity ? "#dc2626" : full ? "#16a34a" : pct >= 75 ? "#4f46e5" : "#6366f1";
                   return (
                     <div
                       style={{
@@ -535,6 +543,14 @@ export const FloorTableItem: React.FC<Props> = ({
                     </span>
                     <span>·</span>
                     <span>{assigned} pax</span>
+                    {assigned > capacity && (
+                      <>
+                        <span>·</span>
+                        <span style={{ color: "#b91c1c", fontWeight: 700 }}>
+                          {"\u26a0"} Over capacity ({assigned}/{capacity})
+                        </span>
+                      </>
+                    )}
                     {capacity - assigned > 0 && (
                       <>
                         <span>·</span>

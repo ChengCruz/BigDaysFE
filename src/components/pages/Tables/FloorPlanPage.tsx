@@ -381,16 +381,14 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
       const guest = guests.find((g) => g.id === guestId);
       if (!guest) return;
       const dest = tables.find((t) => t.id === tableId);
-      if (
-        !dest ||
-        guests.filter((p) => p.tableId === tableId && p.id !== guestId).reduce((a, b) => a + (b.pax || 1), 0) +
-          (guest.pax || 1) >
-          dest.capacity
-      ) {
+      if (!dest) {
         setDraggedGuest(null);
-        toast.error("Not enough seats for this party");
         return;
       }
+      // Over-capacity seating is allowed: the whole party moves, then we warn with the resulting count.
+      const afterCount =
+        guests.filter((p) => p.tableId === tableId && p.id !== guestId).reduce((a, b) => a + (b.pax || 1), 0) +
+        (guest.pax || 1);
       const previousTableId = guest.tableId ?? null;
       if (previousTableId === tableId) {
         setDraggedGuest(null);
@@ -402,6 +400,15 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
         {
           onSuccess: () => {
             if (move !== lastMove.current) return;
+            if (afterCount > dest.capacity) {
+              toast(`\u26a0\ufe0f ${dest.name} is over capacity (${afterCount}/${dest.capacity}). Party seated anyway.`, {
+                id: "seat-over",
+                duration: 5000,
+                style: { background: "#fef3c7", color: "#92400e" },
+              });
+            } else {
+              toast.dismiss("seat-over");
+            }
             toast(
               (t) => (
                 <div className="flex items-center gap-3">
@@ -1178,12 +1185,11 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
                   {tables.map((tb) => {
                     const count = guests.filter((q) => q.tableId === tb.id).reduce((a, q) => a + (q.pax || 1), 0),
                       here = p.tableId === tb.id,
-                      ok = count + (p.pax || 1) <= tb.capacity;
+                      over = count + (p.pax || 1) > tb.capacity;
                     return (
                       <button
                         className="option"
                         key={tb.id}
-                        disabled={!ok && !here}
                         onClick={() => {
                           if (here) {
                             const it = floorItems.find((i) => i.id === tb.id);
@@ -1199,9 +1205,9 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
                         <span>
                           {here
                             ? "Locate"
-                            : ok
-                              ? count + " → " + (count + (p.pax || 1)) + "/" + tb.capacity
-                              : "Too few seats"}
+                            : over
+                              ? "\u26a0 Over capacity (" + (count + (p.pax || 1)) + "/" + tb.capacity + ")"
+                              : count + " → " + (count + (p.pax || 1)) + "/" + tb.capacity}
                         </span>
                       </button>
                     );
