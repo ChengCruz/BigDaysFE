@@ -120,7 +120,7 @@ test.describe('A refusal hidden in a 200 is surfaced, not swallowed', () => {
     });
 
     await page.click('[title="Delete"]');
-    await page.getByRole('button', { name: 'Delete Permanently' }).click();
+    await page.getByRole('button', { name: 'Delete for good' }).click();
 
     await expect(page.getByRole('alert')).toContainText('Delete failed.');
   });
@@ -130,9 +130,8 @@ test.describe('A refusal hidden in a 200 is surfaced, not swallowed', () => {
       deactivate: { isSuccess: false, statusCode: 422, message: 'Deactivate failed.', data: false },
     });
 
-    await page.click('[title="Deactivate question"]');
-    // exact: the row's icon button is named "Deactivate question".
-    await page.getByRole('button', { name: 'Deactivate', exact: true }).click();
+    // Hide is reversible, so the shared list hides immediately (no confirm step).
+    await page.click('[title="Hide from the invite"]');
 
     await expect(page.getByRole('alert')).toContainText('Deactivate failed.');
   });
@@ -163,7 +162,7 @@ test.describe('Every write carries the identifiers the backend validates', () =>
     const body = capturePost(page, /\/question\/Delete/i);
 
     await page.click('[title="Delete"]');
-    await page.getByRole('button', { name: 'Delete Permanently' }).click();
+    await page.getByRole('button', { name: 'Delete for good' }).click();
 
     const sent = await body;
     // Named eventId, but GetEventGuid parses it, so an integer here is a 400.
@@ -175,9 +174,8 @@ test.describe('Every write carries the identifiers the backend validates', () =>
     await gotoFormFields(page);
     const body = capturePost(page, /\/question\/Deactivate/i);
 
-    await page.click('[title="Deactivate question"]');
-    // exact: the row's icon button is named "Deactivate question".
-    await page.getByRole('button', { name: 'Deactivate', exact: true }).click();
+    // Hide is reversible, so the shared list hides immediately (no confirm step).
+    await page.click('[title="Hide from the invite"]');
 
     const sent = await body;
     expect(sent.eventId).toBe(MOCK_EVENT_GUID);
