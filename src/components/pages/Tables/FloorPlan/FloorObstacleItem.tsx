@@ -1,3 +1,5 @@
+import { Piece } from "./decor";
+import { decorKey } from "./decorLibrary";
 import React, { useRef, useCallback } from "react";
 import type { FloorItem } from "../useFloorPlanState";
 
@@ -13,7 +15,17 @@ interface Props {
   onResize: (id: string, w: number, h: number) => void;
 }
 
-export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selectedIds, onSelect, onGroupDragStart, onGroupDragMove, onMove, onResize }) => {
+export const FloorObstacleItem: React.FC<Props> = ({
+  item,
+  zoom,
+  selected,
+  selectedIds,
+  onSelect,
+  onGroupDragStart,
+  onGroupDragMove,
+  onMove,
+  onResize,
+}) => {
   const dragging = useRef(false);
   const dragMoved = useRef(false);
   const offset = useRef({ x: 0, y: 0 });
@@ -39,11 +51,13 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
         const onMouseUp = () => {
           dragging.current = false;
           if (!dragMoved.current) onSelect(item.id);
-          window.removeEventListener("mousemove", onMouseMove);
-          window.removeEventListener("mouseup", onMouseUp);
+          window.removeEventListener("pointermove", onMouseMove);
+          window.removeEventListener("pointerup", onMouseUp);
+          window.removeEventListener("pointercancel", onMouseUp);
         };
-        window.addEventListener("mousemove", onMouseMove);
-        window.addEventListener("mouseup", onMouseUp);
+        window.addEventListener("pointermove", onMouseMove);
+        window.addEventListener("pointerup", onMouseUp);
+        window.addEventListener("pointercancel", onMouseUp);
       } else {
         onSelect(item.id, e.shiftKey);
         const canvas = document.getElementById("floor-canvas-content");
@@ -65,14 +79,16 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
         };
         const onMouseUp = () => {
           dragging.current = false;
-          window.removeEventListener("mousemove", onMouseMove);
-          window.removeEventListener("mouseup", onMouseUp);
+          window.removeEventListener("pointermove", onMouseMove);
+          window.removeEventListener("pointerup", onMouseUp);
+          window.removeEventListener("pointercancel", onMouseUp);
         };
-        window.addEventListener("mousemove", onMouseMove);
-        window.addEventListener("mouseup", onMouseUp);
+        window.addEventListener("pointermove", onMouseMove);
+        window.addEventListener("pointerup", onMouseUp);
+        window.addEventListener("pointercancel", onMouseUp);
       }
     },
-    [item.id, item.x, item.y, zoom, selectedIds, onSelect, onGroupDragStart, onGroupDragMove, onMove]
+    [item.id, item.x, item.y, zoom, selectedIds, onSelect, onGroupDragStart, onGroupDragMove, onMove],
   );
 
   const isStage = item.type === "stage";
@@ -94,7 +110,7 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
     justifyContent: "center",
     fontWeight: 500,
     fontSize: 10,
-    zIndex: selected ? 50 : 5,
+    zIndex: selected ? 50 : isDeco ? 8 : 5,
     transition: "box-shadow 0.2s",
     transform: rotation ? `rotate(${rotation}deg)` : undefined,
     transformOrigin: "center center",
@@ -103,7 +119,7 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
   if (isStage) {
     style = {
       ...style,
-      background: "linear-gradient(135deg, #4f46e5, #7c3aed)",
+      background: "linear-gradient(135deg, #99505e, #bd736f)",
       color: "white",
       fontWeight: 600,
       letterSpacing: 2,
@@ -114,7 +130,7 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
   } else if (isDanceFloor) {
     style = {
       ...style,
-      background: "repeating-conic-gradient(from 0deg, #f8fafc 0deg 90deg, #e0e7ff 90deg 180deg)",
+      background: "repeating-conic-gradient(from 0deg, #fff9f0 0deg 90deg, #ebddce 90deg 180deg)",
       backgroundSize: "40px 40px",
       border: "3px solid #e2e8f0",
       borderRadius: 8,
@@ -143,17 +159,7 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
       letterSpacing: 1,
       textShadow: "0 1px 2px rgba(0,0,0,0.5)",
     };
-  } else if (isDeco) {
-    style = {
-      ...style,
-      background: "radial-gradient(ellipse at 50% 80%, #86efac 0%, #4ade80 40%, #16a34a 100%)",
-      border: "2px solid #15803d",
-      borderRadius: "50% 50% 40% 40%",
-      color: "#14532d",
-      fontSize: 20,
-      flexDirection: "column" as const,
-    };
-  } else {
+  } else if (!isDeco) {
     // wall
     style = {
       ...style,
@@ -165,40 +171,29 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
     };
   }
 
+  if (isDeco) style = { ...style, background: "transparent", border: "none", borderRadius: 5 };
   if (selected) {
     style.outline = "3px solid #4f46e5";
     style.outlineOffset = 4;
     style.boxShadow = "0 8px 25px rgba(79, 70, 229, 0.25)";
   }
 
-  const label = isStage
-    ? "🎭 Stage"
-    : isDanceFloor
-    ? "💃 Dance Floor"
-    : isPillar
-    ? "🔘"
-    : isWalkway
-    ? "Walkway"
-    : isDeco
-    ? "🌸"
-    : "🧱 Wall";
+  const label = isStage ? "Stage" : isDanceFloor ? "Dance floor" : null;
 
   return (
     <div
+      data-art={isDeco ? decorKey(item) : undefined}
+      data-object={item.type}
       style={style}
-      onMouseDown={handleMouseDown}
-      onClick={(e) => { e.stopPropagation(); onSelect(item.id); }}
+      onPointerDown={handleMouseDown}
+      onClick={(e) => e.stopPropagation()}
     >
-      {item.type === "wall" && item.height > item.width ? (
-        <span style={{ transform: "rotate(90deg)", whiteSpace: "nowrap" }}>{label}</span>
-      ) : (
-        label
-      )}
+      {isDeco ? <Piece kind={decorKey(item)} /> : label}
 
       {selected && (
         <div
           className="fp-no-print"
-          onMouseDown={(e) => {
+          onPointerDown={(e) => {
             e.stopPropagation();
             e.preventDefault();
             const startX = e.clientX;
@@ -212,11 +207,13 @@ export const FloorObstacleItem: React.FC<Props> = ({ item, zoom, selected, selec
               onResize(item.id, Math.max(minSize, startW + dx), Math.max(minSize, startH + dy));
             };
             const onMouseUp = () => {
-              window.removeEventListener("mousemove", onMouseMove);
-              window.removeEventListener("mouseup", onMouseUp);
+              window.removeEventListener("pointermove", onMouseMove);
+              window.removeEventListener("pointerup", onMouseUp);
+              window.removeEventListener("pointercancel", onMouseUp);
             };
-            window.addEventListener("mousemove", onMouseMove);
-            window.addEventListener("mouseup", onMouseUp);
+            window.addEventListener("pointermove", onMouseMove);
+            window.addEventListener("pointerup", onMouseUp);
+            window.addEventListener("pointercancel", onMouseUp);
           }}
           style={{
             position: "absolute",

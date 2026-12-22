@@ -7,6 +7,7 @@ interface NoEventsStateProps {
   message?: string;
   showButton?: boolean;
   Icon?: React.FC<React.SVGProps<SVGSVGElement>>;
+  buttonLabel?: string;
 }
 
 export function NoEventsState({
@@ -14,6 +15,7 @@ export function NoEventsState({
   message = "Create your first event to get started with planning your big day!",
   showButton = true,
   Icon = CalendarIcon,
+  buttonLabel = "Create Your First Event",
 }: NoEventsStateProps) {
   const navigate = useNavigate();
 
@@ -35,7 +37,7 @@ export function NoEventsState({
             className="inline-flex items-center gap-2"
           >
             <CalendarIcon className="h-5 w-5" />
-            Create Your First Event
+            {buttonLabel}
           </Button>
         )}
       </div>

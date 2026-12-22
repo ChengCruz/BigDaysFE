@@ -26,6 +26,7 @@ import { GiftFormModal } from "./GiftFormModal";
 import { NoEventsState } from "../../molecules/NoEventsState";
 import { DeleteConfirmationModal } from "../../molecules/DeleteConfirmationModal";
 import { Modal } from "../../molecules/Modal";
+import { guestPax } from "../../../utils/guestSummary";
 import { GuestHelpModal } from "../../molecules/GuestHelpModal";
 import QrStatusBadge from "../../molecules/QrStatusBadge";
 import QrImageModal from "../../molecules/QrImageModal";
@@ -41,7 +42,7 @@ export default function GuestsPage() {
   const { userRole } = useAuth();
   const isReadOnly = userRole === 6;
   const { eventId, eventsLoading, event } = useEventContext()!;
-  const { data: guests = [], isLoading: guestsLoading, isError: guestsError } = useGuestsApi(eventId!);
+  const { data: guests = [], isLoading: guestsLoading, isError: guestsError, refetch: refetchGuests } = useGuestsApi(eventId!);
   const { data: tables = [], isLoading: tablesLoading } = useTablesApi(eventId!);
   const assignGuestToTable = useAssignGuestToTable(eventId!);
   const unassignGuestFromTable = useUnassignGuestFromTable(eventId!);
@@ -111,7 +112,7 @@ export default function GuestsPage() {
     const map = new Map<string, number>();
     guests.forEach(g => {
       if (g.tableId) {
-        map.set(g.tableId, (map.get(g.tableId) ?? 0) + (g.pax || g.noOfPax || 1));
+        map.set(g.tableId, (map.get(g.tableId) ?? 0) + guestPax(g));
       }
     });
     return map;
@@ -150,7 +151,7 @@ export default function GuestsPage() {
   if (!eventId) return <NoEventsState title="No Events for Guest Management" message="Create your first event to start adding and managing your guest list." />;
 
   if (guestsLoading || tablesLoading) return <PageLoader message="Loading guests..." />;
-  if (guestsError) return <ErrorState message="Failed to load guests." onRetry={() => window.location.reload()} />;
+  if (guestsError) return <ErrorState message="Failed to load guests." onRetry={() => void refetchGuests()} />;
 
   const handleGenerateQr = () => {
     generateQr.mutate(eventId!, {
@@ -190,8 +191,8 @@ export default function GuestsPage() {
   const handleAssignTable = (guest: Guest, tableId: string) => {
     const table = tables.find(t => t.id === tableId);
     const currentOccupancy = tableOccupancy.get(tableId) ?? 0;
-    const guestPax = guest.pax || guest.noOfPax || 1;
-    const willExceed = table && (currentOccupancy + guestPax) > table.capacity;
+    const partyPax = guestPax(guest);
+    const willExceed = table && (currentOccupancy + partyPax) > table.capacity;
 
     assignGuestToTable.mutate({
       guestId: guest.guestId ?? guest.id,
@@ -199,7 +200,7 @@ export default function GuestsPage() {
     }, {
       onSuccess: () => {
         if (willExceed && table) {
-          toast(`⚠️ ${table.name} is over capacity (${currentOccupancy + guestPax}/${table.capacity}). Guest assigned anyway.`, {
+          toast(`⚠️ ${table.name} is over capacity (${currentOccupancy + partyPax}/${table.capacity}). Guest assigned anyway.`, {
             duration: 4000,
             style: { background: "#fef3c7", color: "#92400e" },
           });
@@ -405,8 +406,7 @@ export default function GuestsPage() {
                   <div className="flex items-center gap-2">
                     <UserGroupIcon className="h-5 w-5 text-gray-500 dark:text-gray-400" />
                     <p className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                      {guest.pax || guest.noOfPax || 1} {((guest.pax || guest.noOfPax || 1) === 1) ? 'person' : 'people'}
-                      {(guest.pax || guest.noOfPax || 1) > 1 }
+                      {guestPax(guest)} {guestPax(guest) === 1 ? 'person' : 'people'}
                     </p>
                   </div>
 

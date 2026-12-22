@@ -43,6 +43,12 @@ interface Props {
   onReplaceImage: (blockId: string, file: File) => void;
   onAppendImages: (blockId: string, files: FileList) => void;
   onApplyQuestion: (blockId: string, questionId: string | undefined) => void;
+  /** Opens the designer's Questions tab (guestDetails properties). */
+  onEditQuestions?: () => void;
+  /** Questions that exist but are hidden from guests, explained here only. */
+  hiddenQuestionCount?: number;
+  /** A second or later guestDetails block: guests only ever see the first. */
+  isDuplicateGuestDetails?: boolean;
 }
 
 // ── Utilities ──────────────────────────────────────────────────────────────
@@ -194,6 +200,9 @@ export function BlockEditor({
   onReplaceImage,
   onAppendImages,
   onApplyQuestion,
+  onEditQuestions,
+  hiddenQuestionCount = 0,
+  isDuplicateGuestDetails = false,
 }: Props) {
   const [bgOpen, setBgOpen] = useState(false);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
@@ -691,6 +700,23 @@ export function BlockEditor({
         {/* ── Guest details ── */}
         {block.type === "guestDetails" && (
           <div className="space-y-4">
+            {isDuplicateGuestDetails ? (
+              <div role="note" data-testid="guest-details-duplicate-note" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                This is an extra RSVP section. Guests only see the first one, so this copy asks nothing. You can delete it.
+              </div>
+            ) : onEditQuestions && (
+              <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 space-y-2">
+                <p className="text-xs font-semibold text-gray-700">Questions guests are asked</p>
+                <p className="text-[11px] leading-relaxed text-gray-500">
+                  Every active question shows in this section automatically, in the order you set.
+                  {hiddenQuestionCount > 0 && ` ${hiddenQuestionCount} hidden ${hiddenQuestionCount === 1 ? "question is" : "questions are"} not shown to guests.`}
+                </p>
+                <button type="button" onClick={onEditQuestions} data-testid="edit-questions"
+                  className="w-full rounded-lg border border-primary px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/10 transition">
+                  Edit questions
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3">
               <Field label="Title">
                 <input

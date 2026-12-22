@@ -33,7 +33,8 @@ export const EventsEndpoints = {
 export const RsvpsEndpoints = {
   all: (eventId: string) => `/rsvp/GetRsvp/List/${eventId}`,
   forEvent: (eventId: string) => `/rsvp/GetRsvp/List/${eventId}`,
-  byId: (eventId: string, id: string) => `/events/${eventId}/rsvps/${id}`,
+  // BE: GET GetRsvp/Detail/{rsvpGuid}/{eventGuid} (RsvpController, Guid overload)
+  byId: (eventId: string, id: string) => `/rsvp/GetRsvp/Detail/${id}/${eventId}`,
   create: () => `/rsvp/Create`,
   update: () => `/rsvp/Update`,
   delete: () => `/rsvp/Delete`,

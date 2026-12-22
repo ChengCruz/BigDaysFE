@@ -684,3 +684,197 @@ export async function gotoAuthenticatedAsStaff(page: Page, path: string) {
   }
   await page.waitForLoadState('networkidle');
 }
+
+// ── Public RSVP (anonymous guest) mock ─────────────────────────────────────────
+//
+// For the public pages /rsvp/:slug and /rsvp/submit/:token. Deliberately does NOT
+// log in or call mockApi: a guest has no account, so these tests run in a clean
+// anonymous context and prove nothing depends on an admin session.
+
+export const PUBLIC_RSVP_SLUG = 'family-wedding';
+export const PUBLIC_RSVP_TOKEN = 'guest-token-0001';
+
+/** A question as the backend serves it (numeric type, see TYPE_KEY_MAP). */
+export interface PublicRsvpQuestion {
+  questionId: number;
+  text: string;
+  /** 0 text, 1 textarea, 2 select, 3 radio, 4 checkbox, 5 email, 6 number, 7 date */
+  type: number;
+  isRequired?: boolean;
+  options?: string;
+  order?: number;
+  isActive?: boolean;
+}
+
+export const PUBLIC_RSVP_QUESTIONS: PublicRsvpQuestion[] = [
+  { questionId: 41, text: 'Dietary preference', type: 3, isRequired: true, options: 'Vegetarian,Halal,No preference', order: 1 },
+  { questionId: 42, text: 'Transport needs', type: 4, isRequired: true, options: 'Parking,Shuttle,Baby chair', order: 2 },
+  { questionId: 43, text: 'Contact email', type: 5, isRequired: false, order: 3 },
+  { questionId: 44, text: 'Kids under 12', type: 6, isRequired: false, order: 4 },
+];
+
+export type PublicRsvpBlock = Record<string, unknown>;
+
+/** headline + guest details + a submit button (an href-less cta is the submit). */
+export const PUBLIC_RSVP_BLOCKS: PublicRsvpBlock[] = [
+  { id: 'hl1', type: 'headline', title: 'Wong and Tan', subtitle: 'Join us', align: 'center', accent: 'text-white' },
+  {
+    id: 'gd1',
+    type: 'guestDetails',
+    title: 'Your details',
+    showFields: { name: true, phone: true, pax: true, remarks: true },
+  },
+  { id: 'cta1', type: 'cta', ctaLabel: 'Send reply', align: 'center' },
+];
+
+function publicDesignPayload(blocks: PublicRsvpBlock[], designerVersion: number | null = 4) {
+  return {
+    rsvpDesignId: 1,
+    eventGuid: MOCK_EVENT_GUID,
+    eventId: 1,
+    // null = the key is absent, as on a row from before the column existed.
+    ...(designerVersion === null ? {} : { designerVersion }),
+    version: 1,
+    isPublished: true,
+    isDraft: false,
+    shareToken: null,
+    design: {
+      blocks,
+      theme: {
+        background: { type: 'color', color: '#0f172a', assetUrl: '' },
+        accentColor: '#f97316',
+        overlayOpacity: 0.3,
+      },
+      layout: { width: 0, maxHeight: 0 },
+      flowPreset: 'serene',
+      previewModes: ['mobile', 'desktop'],
+    },
+  };
+}
+
+/** One captured POST /rsvp/Create. */
+export interface CapturedRsvpCreate {
+  body: Record<string, unknown>;
+  headers: Record<string, string>;
+}
+
+export interface PublicRsvpMockOptions {
+  /**
+   * Which designer the served design belongs to. Default 4 (the v4 form flow);
+   * 3 = the frozen v3 form; null = field absent (reads as v3).
+   */
+  designerVersion?: number | null;
+  blocks?: PublicRsvpBlock[];
+  questions?: PublicRsvpQuestion[];
+  isExpired?: boolean;
+  /**
+   * What POST /rsvp/Create answers. Default: HTTP 200 success envelope. To
+   * simulate anything else, call route.fulfill / route.abort and return true;
+   * return false to fall back to the default.
+   */
+  onCreate?: (route: Route, captured: CapturedRsvpCreate) => Promise<boolean> | boolean;
+  /** Serve GET /RsvpDesign/share/{token}. Default: 404, as the real backend does today. */
+  tokenDesign?: boolean;
+}
+
+export interface PublicRsvpMock {
+  creates: CapturedRsvpCreate[];
+  /** Every API path requested, for "never called /User/Refresh" style checks. */
+  requests: string[];
+}
+
+/** Mocks everything the public RSVP pages call. Call before page.goto. */
+export async function mockPublicRsvp(
+  page: Page,
+  opts: PublicRsvpMockOptions = {}
+): Promise<PublicRsvpMock> {
+  await silenceCookieBanner(page);
+  const blocks = opts.blocks ?? PUBLIC_RSVP_BLOCKS;
+  const questions = opts.questions ?? PUBLIC_RSVP_QUESTIONS;
+  const mock: PublicRsvpMock = { creates: [], requests: [] };
+
+  await page.route('**/health', (route) => route.fulfill({ status: 200, json: { status: 'ok' } }));
+  await page.route('**/__mock_api__/**', async (route: Route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace(/^.*__mock_api__/, '');
+    const method = req.method();
+    mock.requests.push(`${method} ${path}`);
+
+    // Slug read: an unknown slug is HTTP 200 with an envelope statusCode 404.
+    if (/\/event\/eventRsvp\/slug\//i.test(path) && method === 'GET') {
+      if (!path.endsWith(`/${PUBLIC_RSVP_SLUG}`)) {
+        return route.fulfill({
+          status: 200,
+          json: { isSuccess: false, statusCode: 404, message: 'Event not found', data: null },
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        json: {
+          isSuccess: true,
+          statusCode: 200,
+          data: {
+            event: {
+              ...MOCK_EVENT,
+              isExpired: opts.isExpired ?? false,
+              rsvpDueDate: opts.isExpired ? '2026-01-01' : null,
+            },
+            rsvpDesign: publicDesignPayload(blocks, opts.designerVersion),
+            questions,
+          },
+        },
+      });
+    }
+
+    // Token read: not anonymous on the real backend (404 today).
+    if (/\/RsvpDesign\/share\//i.test(path) && method === 'GET') {
+      if (!opts.tokenDesign) {
+        return route.fulfill({ status: 404, json: { message: 'Not found' } });
+      }
+      const payload = publicDesignPayload(blocks, opts.designerVersion);
+      return route.fulfill({
+        status: 200,
+        json: {
+          isSuccess: true,
+          data: {
+            ...payload,
+            design: {
+              ...payload.design,
+              // The token path carries its own question configs, hidden ones included.
+              formFieldConfigs: questions.map((q) => ({
+                questionId: String(q.questionId),
+                id: String(q.questionId),
+                label: q.text,
+                text: q.text,
+                isRequired: q.isRequired ?? false,
+                isActive: q.isActive ?? true,
+                typeKey: ['text', 'textarea', 'select', 'radio', 'checkbox', 'email', 'number', 'date'][q.type],
+                options: q.options,
+                order: q.order ?? 0,
+              })),
+            },
+          },
+        },
+      });
+    }
+
+    if (/\/rsvp\/Create$/i.test(path) && method === 'POST') {
+      const captured: CapturedRsvpCreate = {
+        body: JSON.parse(req.postData() ?? '{}'),
+        headers: req.headers(),
+      };
+      mock.creates.push(captured);
+      // The callback fulfils or aborts the route itself and returns true.
+      if (opts.onCreate && (await opts.onCreate(route, captured))) return;
+      return route.fulfill({
+        status: 200,
+        json: { isSuccess: true, statusCode: 200, message: 'Created', data: captured.body.sessionId ?? 'x' },
+      });
+    }
+
+    // Anything else an anonymous guest should not need.
+    return route.fulfill({ status: 401, json: { message: 'Unauthorized' } });
+  });
+  return mock;
+}

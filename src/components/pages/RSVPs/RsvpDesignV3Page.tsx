@@ -17,7 +17,7 @@ import { useEventContext } from "../../../context/EventContext";
 import { formatEventTime } from "../../../utils/eventUtils";
 import type { Event } from "../../../api/hooks/useEventsApi";
 import { useFormFields, type FormFieldConfig } from "../../../api/hooks/useFormFieldsApi";
-import { useRsvpDesign, useSaveRsvpDesign, usePublishRsvpDesign, useGenerateShareToken } from "../../../api/hooks/useRsvpDesignApi";
+import { useRsvpDesign, useSaveRsvpDesign, usePublishRsvpDesign, useGenerateShareToken } from "../../../api/hooks/v3/useRsvpDesignApiV3";
 import { useUploadMedia, useDeleteMedia } from "../../../api/hooks/useMediaApi";
 import type { RsvpBlock, RsvpDesign } from "../../../types/rsvpDesign";
 import {

@@ -156,6 +156,14 @@ export function EventSwitcher() {
 
   const triggerLabel = event?.title ?? (mustChooseEvent ? "Select an event" : "No event");
   const triggerSub = event?.date ? formatEventDate(event.date) : null;
+  // With one event there is nothing to switch between, so the control reads as a
+  // label (the menu is still the way to create or manage events). With several
+  // that share a title, the date is what tells them apart, so it is always shown.
+  // With a single event the date is a nicety, so it waits for sm and up (a long CJK
+  // title plus the date pushed the planner top bar 5px past a 375px screen).
+  const liveEvents = events.filter((e) => !e?.raw?.isDeleted);
+  const onlyOneEvent = liveEvents.length <= 1;
+  const sharesTitle = Boolean(event) && liveEvents.filter((e) => e.title === event?.title).length > 1;
 
   return (
     <>
@@ -178,11 +186,15 @@ export function EventSwitcher() {
           <p className="text-sm font-semibold truncate">{triggerLabel}</p>
         </div>
         {triggerSub && (
-          <span className="hidden lg:inline text-[11px] text-text/50 dark:text-white/40 font-medium whitespace-nowrap">
+          <span
+            className={`${sharesTitle ? "inline" : onlyOneEvent ? "hidden sm:inline" : "hidden lg:inline"} text-[11px] text-text/50 dark:text-white/40 font-medium whitespace-nowrap`}
+          >
             · {triggerSub}
           </span>
         )}
-        <ChevronDownIcon className={`h-4 w-4 text-text/40 dark:text-white/40 transition ${open ? "rotate-180" : ""}`} />
+        <ChevronDownIcon
+          className={`h-4 w-4 text-text/40 dark:text-white/40 transition ${open ? "rotate-180" : ""} ${onlyOneEvent ? "opacity-50" : ""}`}
+        />
       </button>
 
       {open && anchor && createPortal(

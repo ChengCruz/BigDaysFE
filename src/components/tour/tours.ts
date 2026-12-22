@@ -147,8 +147,8 @@ export const TOURS: TourDefinition[] = [
     ],
   },
   {
-    routePath: "/app/rsvps/designer-v3",
-    pathPattern: /^\/app\/rsvps\/designer-v3\/?$/,
+    routePath: "/app/rsvps/designer",
+    pathPattern: /^\/app\/rsvps\/designer(-v[34])?\/?$/,
     openInNewTab: true,
     title: "RSVP Designer",
     description:

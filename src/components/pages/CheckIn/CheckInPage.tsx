@@ -1,7 +1,8 @@
 import { Component, useEffect, useMemo, useRef, useState, type ReactNode, type ErrorInfo } from "react";
 import { useCheckInScanApi, useForceCheckInApi, useQrListApi, useUndoCheckInApi } from "../../../api/hooks/useQrApi";
 import { useGuestsApi } from "../../../api/hooks/useGuestsApi";
-import type { CheckInErrorCode, CheckInResult } from "../../../types/qr";
+import type { CheckInResult } from "../../../types/qr";
+import { CHECK_IN_ERROR_MESSAGES, mapCheckInError, type CheckInErrorKind } from "../../../utils/checkInErrors";
 import { Button } from "../../atoms/Button";
 import { QrcodeIcon, UserGroupIcon, SparklesIcon } from "@heroicons/react/solid";
 import { useEventContext } from "../../../context/EventContext";
@@ -22,7 +23,7 @@ type ScanState =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "success"; result: CheckInResult; at: number }
-  | { status: "error"; code: CheckInErrorCode | "UNKNOWN"; at: number };
+  | { status: "error"; code: CheckInErrorKind; at: number };
 
 interface RecentScan {
   id: string;
@@ -30,31 +31,15 @@ interface RecentScan {
   noOfPax: number;
   at: number;
   token: string;
+  /** The event this check-in was made in: Undo is only offered for the event on screen. */
+  eventId: string;
 }
 
-const errorMessages: Record<CheckInErrorCode | "UNKNOWN", string> = {
-  ALREADY_CHECKED_IN: "Already checked in",
-  TOKEN_REVOKED: "QR code has been revoked",
-  WRONG_DAY: "QR not valid today",
-  TOKEN_NOT_FOUND: "Unknown QR code",
-  UNKNOWN: "Unexpected error, try again",
-};
+const sameGuid = (a?: string | null, b?: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-function mapError(err: unknown): CheckInErrorCode | "UNKNOWN" {
-  const e = err as { response?: { status?: number; data?: { errorCode?: string; message?: string } } };
-  const code = e?.response?.data?.errorCode;
-  if (code === "ALREADY_CHECKED_IN" || code === "TOKEN_REVOKED" || code === "WRONG_DAY" || code === "TOKEN_NOT_FOUND") {
-    return code;
-  }
-  const status = e?.response?.status;
-  const message = (e?.response?.data?.message ?? "").toLowerCase();
-  if (status === 404) return "TOKEN_NOT_FOUND";
-  if (status === 422) {
-    if (message.includes("revoke")) return "TOKEN_REVOKED";
-    return "ALREADY_CHECKED_IN";
-  }
-  return "UNKNOWN";
-}
+// One error mapping for scan and manual check-in (src/utils/checkInErrors.ts).
+const errorMessages = CHECK_IN_ERROR_MESSAGES;
+const mapError = mapCheckInError;
 
 function beep(frequency: number, duration = 120) {
   try {
@@ -108,6 +93,15 @@ class CameraErrorBoundary extends Component<
 
 export default function CheckInPage() {
   const { eventId, eventsLoading } = useEventContext();
+  if (eventsLoading) return <PageLoader message="Loading..." />;
+  if (!eventId) return <NoEventsState title="No Event Selected" message="Select or create an event to start checking in guests." />;
+  // One check-in session per event. The event switcher does not leave this route, so keying on the event
+  // throws away everything that belongs to the previous one (recent check-ins and their Undo buttons,
+  // messages, timers, the camera) instead of carrying it into the next event.
+  return <CheckInSession key={eventId} eventId={eventId} />;
+}
+
+function CheckInSession({ eventId }: { eventId: string }) {
   const { userRole } = useAuth();
   const scannerRef = useRef<{ stop: () => Promise<void> } | null>(null);
   const [scanState, setScanState] = useState<ScanState>({ status: "idle" });
@@ -142,11 +136,27 @@ export default function CheckInPage() {
   const demo = isDemoActive();
   const [checkInGate, setCheckInGate] = useState(false);
 
-  const checkIn = useCheckInScanApi(eventId ?? "");
-  const forceCheckIn = useForceCheckInApi(eventId ?? "");
+  const checkIn = useCheckInScanApi(eventId);
+  const forceCheckIn = useForceCheckInApi(eventId);
   const undoCheckIn = useUndoCheckInApi();
-  const { data: qrTokens = [] } = useQrListApi(eventId ?? "");
-  const { data: guests = [], isLoading: guestsLoading } = useGuestsApi(eventId ?? "");
+  const { data: qrTokens = [] } = useQrListApi(eventId);
+  const { data: guests = [], isLoading: guestsLoading } = useGuestsApi(eventId);
+
+  // A request started in this session can answer after the user switched event (this session is then
+  // unmounted). Its answer must not show up anywhere: no state, toast, beep or Recent row. The cache
+  // refresh for the event it was sent for still runs (it lives in the mutation hooks).
+  const alive = useRef(true);
+  // This session's own toasts (a guest's name): cleared when it ends, so none lingers on the next event.
+  const toasts = useRef(new Set<string>());
+  useEffect(() => {
+    alive.current = true;
+    const own = toasts.current;
+    return () => {
+      alive.current = false;
+      own.forEach((id) => toast.dismiss(id));
+      own.clear();
+    };
+  }, []);
 
   const isProcessing = useRef(false);
   const resetTimer = useRef<number | null>(null);
@@ -189,23 +199,29 @@ export default function CheckInPage() {
       .slice(0, 25);
   }, [guests, query, tokenByGuestId]);
 
+  // Counted against the CURRENT guest list. A guest who checked in and was later
+  // removed (declined, pax 0) keeps their check-in history on the token, but no
+  // longer counts toward checked-in groups or pax.
   const stats = useMemo(() => {
-    const totalGuests = guests.length;
-    const totalPax = guests.reduce((s, g) => s + (g.pax ?? 1), 0);
-    const checkedInTokens = qrTokens.filter((t) => t.checkedInAt !== null);
-    const checkedInGuestIds = new Set(checkedInTokens.map((t) => t.guestId));
-    const checkedInPax = guests
-      .filter((g) => checkedInGuestIds.has(g.id))
-      .reduce((s, g) => s + (g.pax ?? 1), 0);
-    return { totalGuests, totalPax, checkedInGuests: checkedInGuestIds.size, checkedInPax };
+    const active = guests.filter((g) => !g.isDeleted);
+    const totalGuests = active.length;
+    const totalPax = active.reduce((s, g) => s + (g.pax ?? 1), 0);
+    const checkedInGuestIds = new Set(qrTokens.filter((t) => t.checkedInAt !== null).map((t) => t.guestId));
+    const checkedInActive = active.filter((g) => checkedInGuestIds.has(g.id));
+    const checkedInPax = checkedInActive.reduce((s, g) => s + (g.pax ?? 1), 0);
+    return { totalGuests, totalPax, checkedInGuests: checkedInActive.length, checkedInPax };
   }, [guests, qrTokens]);
 
   useEffect(() => {
-    if (!cameraActive || !eventId) return;
+    if (!cameraActive) return;
     setCameraError(null);
     let scanner: { stop: () => Promise<void> } | null = null;
+    // Set by the cleanup. The scanner library loads asynchronously: if this session ended first, the
+    // camera must not be started at all (it would keep running with nothing left to stop it).
+    let cancelled = false;
 
     import("html5-qrcode").then(({ Html5Qrcode }) => {
+      if (cancelled) return;
       let instance: InstanceType<typeof Html5Qrcode>;
       try {
         instance = new Html5Qrcode("qr-reader");
@@ -222,15 +238,16 @@ export default function CheckInPage() {
           { facingMode: "environment" },
           { fps: 10, qrbox: { width: 250, height: 250 } },
           async (decodedText: string) => {
-            if (isProcessing.current) return;
+            if (cancelled || isProcessing.current) return;
             isProcessing.current = true;
             setScanState({ status: "loading" });
             try {
               const result = await checkInRef.current(decodedText);
+              if (!alive.current) return;
               const at = Date.now();
               setScanState({ status: "success", result, at });
               setRecentScans((prev) => [
-                { id: `${at}-${decodedText}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: decodedText },
+                { id: `${at}-${decodedText}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: decodedText, eventId },
                 ...prev,
               ].slice(0, 10));
               beep(880, 150);
@@ -240,6 +257,7 @@ export default function CheckInPage() {
                 isProcessing.current = false;
               }, 2000);
             } catch (err: unknown) {
+              if (!alive.current) return;
               setScanState({ status: "error", code: mapError(err), at: Date.now() });
               beep(220, 200);
               vibrate([80, 60, 80]);
@@ -251,7 +269,12 @@ export default function CheckInPage() {
           },
           () => {}
         )
+        .then(() => {
+          // Ended while the camera was starting: stop it now.
+          if (cancelled) { try { instance.stop().catch(() => {}); } catch { /* ignore */ } }
+        })
         .catch((err: unknown) => {
+          if (cancelled) return;
           const msg = (err as { message?: string })?.message ?? "";
           setCameraError(
             msg.includes("Permission")
@@ -261,19 +284,18 @@ export default function CheckInPage() {
           setCameraActive(false);
         });
     }).catch(() => {
+      if (cancelled) return;
       setCameraError("Could not load camera scanner. Please try again.");
       setCameraActive(false);
     });
 
     return () => {
+      cancelled = true;
       if (scanner) { try { scanner.stop().catch(() => {}); } catch { /* ignore */ } }
       if (resetTimer.current) { window.clearTimeout(resetTimer.current); resetTimer.current = null; }
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameraActive, eventId]);
-
-  if (eventsLoading) return <PageLoader message="Loading..." />;
-  if (!eventId) return <NoEventsState title="No Event Selected" message="Select or create an event to start checking in guests." />;
 
   function handleStopCamera() {
     setCameraActive(false);
@@ -288,18 +310,20 @@ export default function CheckInPage() {
     setSubmittingGuestId(guestId);
     try {
       const result = await checkIn.mutateAsync(tokenRec.token);
+      if (!alive.current) return;
       const at = Date.now();
       setRecentScans((prev) => [
-        { id: `${at}-${guestId}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: tokenRec.token },
+        { id: `${at}-${guestId}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: tokenRec.token, eventId },
         ...prev,
       ].slice(0, 10));
       beep(880, 150);
       vibrate(80);
-      toast.success(`${result.guestName} · ${result.noOfPax} pax checked in`);
+      toasts.current.add(toast.success(`${result.guestName} · ${result.noOfPax} pax checked in`));
     } catch (err) {
+      if (!alive.current) return;
       setManualError(errorMessages[mapError(err)]);
     } finally {
-      setSubmittingGuestId(null);
+      if (alive.current) setSubmittingGuestId(null);
     }
   }
 
@@ -308,18 +332,20 @@ export default function CheckInPage() {
     setForceGuestId(guestId);
     try {
       const result = await forceCheckIn.mutateAsync(guestId);
+      if (!alive.current) return;
       const at = Date.now();
       setRecentScans((prev) => [
-        { id: `${at}-${guestId}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: result.token },
+        { id: `${at}-${guestId}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: result.token, eventId },
         ...prev,
       ].slice(0, 10));
       beep(880, 150);
       vibrate(80);
-      toast.success(`${result.guestName} · ${result.noOfPax} pax checked in`);
+      toasts.current.add(toast.success(`${result.guestName} · ${result.noOfPax} pax checked in`));
     } catch {
+      if (!alive.current) return;
       setManualError("Force check-in failed, try again.");
     } finally {
-      setForceGuestId(null);
+      if (alive.current) setForceGuestId(null);
     }
   }
 
@@ -328,19 +354,26 @@ export default function CheckInPage() {
     if (!tokenRec) return;
     setUndoGuestId(guestId);
     try {
-      await undoCheckIn.mutateAsync({ token: tokenRec.token, eventId: eventId! });
+      await undoCheckIn.mutateAsync({ token: tokenRec.token, eventId });
     } catch { /* silently ignore */ } finally {
-      setUndoGuestId(null);
+      if (alive.current) setUndoGuestId(null);
     }
   }
 
-  async function handleUndoRecent(scanId: string, token: string) {
-    setUndoRecentId(scanId);
+  async function handleUndoRecent(scan: RecentScan) {
+    // A row from another event is never undone from here (it cannot normally exist: the session is per
+    // event). Drop it instead of sending anything.
+    if (!sameGuid(scan.eventId, eventId)) {
+      setRecentScans((prev) => prev.filter((s) => s.id !== scan.id));
+      return;
+    }
+    setUndoRecentId(scan.id);
     try {
-      await undoCheckIn.mutateAsync({ token, eventId: eventId! });
-      setRecentScans((prev) => prev.filter((s) => s.id !== scanId));
+      await undoCheckIn.mutateAsync({ token: scan.token, eventId: scan.eventId });
+      if (!alive.current) return;
+      setRecentScans((prev) => prev.filter((s) => s.id !== scan.id));
     } catch { /* silently ignore */ } finally {
-      setUndoRecentId(null);
+      if (alive.current) setUndoRecentId(null);
     }
   }
 
@@ -569,7 +602,7 @@ export default function CheckInPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleUndoRecent(s.id, s.token)}
+                  onClick={() => handleUndoRecent(s)}
                   disabled={undoRecentId === s.id}
                   className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-800/40 disabled:opacity-50 transition-colors flex-shrink-0"
                 >

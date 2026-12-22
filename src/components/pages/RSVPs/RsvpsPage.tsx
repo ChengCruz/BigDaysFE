@@ -11,6 +11,8 @@ import {
   type Rsvp,
 } from "../../../api/hooks/useRsvpsApi";
 import type { AnswerItem } from "../../../api/hooks/useAnswersApi";
+import { useFormFields } from "../../../api/hooks/useFormFieldsApi";
+import { resolveAnswers } from "../../../utils/guestSummary";
 import { useEventRsvpInternal } from "../../../api/hooks/useEventsApi";
 import { useTablesApi } from "../../../api/hooks/useTablesApi";
 import { useGuestsApi } from "../../../api/hooks/useGuestsApi";
@@ -31,11 +33,14 @@ import { downloadCsv, downloadXlsx } from "../../../utils/exportUtils";
 
 export default function RsvpsPage() {
   const { eventId, event, eventsLoading } = useEventContext()!;
-  const { data: rsvps = [], isLoading, isError } = useRsvpsApi(eventId!);
+  const { data: rsvps = [], isLoading, isError, refetch: refetchRsvps } = useRsvpsApi(eventId!);
   const createRsvp = useCreateRsvp(eventId!);
   const updateRsvp = useUpdateRsvp(eventId!);
   const deleteRsvp = useDeleteRsvp(eventId!);
   const { data: formFields = [], isLoading: formFieldsLoading } = useEventRsvpInternal(eventId ?? undefined);
+  // Full management list (hidden questions included) so a hidden or deleted
+  // question's answer keeps a label instead of vanishing.
+  const { data: allQuestions = [] } = useFormFields(eventId ?? undefined);
   const { data: tables = [] } = useTablesApi(eventId!);
   const { data: guests = [] } = useGuestsApi(eventId!);
   const { user } = useAuth();
@@ -52,7 +57,7 @@ export default function RsvpsPage() {
   if (eventsLoading) return <PageLoader message="Loading..." />;
   if (!eventId) return <NoEventsState title="No Events to Manage RSVPs" message="Create your first event to start managing guest responses and invitations." />;
   if (isLoading) return <PageLoader message="Loading RSVPs..." />;
-  if (isError) return <ErrorState message="Failed to load RSVPs." onRetry={() => window.location.reload()} />;
+  if (isError) return <ErrorState message="Failed to load RSVPs." onRetry={() => void refetchRsvps()} />;
 
   const handleDelete = (rsvp: Rsvp) => setDeleteModal({ open: true, rsvp });
   const handleCancelDelete = () => setDeleteModal({ open: false, rsvp: null });
@@ -76,10 +81,13 @@ export default function RsvpsPage() {
   const totals = rsvps.reduce(
     (acc, r) => {
       acc.total += 1;
-      acc.pax += r.noOfPax ?? 0;
+      // ?? not ||: a decline is a real 0. It is a reply but adds no pax.
+      const pax = r.noOfPax ?? 0;
+      acc.pax += pax;
+      if (pax <= 0) acc.declined += 1;
       return acc;
     },
-    { total: 0, pax: 0 }
+    { total: 0, pax: 0, declined: 0 }
   );
 
   const exportRows = () => buildRsvpRows({ rsvps, guests, tables, formFields });
@@ -87,14 +95,15 @@ export default function RsvpsPage() {
   const handleExportXlsx = () => downloadXlsx(exportRows(), `rsvps-event-${eventId}.xlsx`, "RSVPs");
   const handleExportCsv = () => downloadCsv(exportRows(), `rsvps-event-${eventId}.csv`);
 
+  // One row per question, labelled from the full question list. Hidden
+  // questions are tagged, deleted ones read "Question #ID", empty ones read
+  // "Not answered". Nothing is dropped.
   const renderAnswers = (answers: AnswerItem[]) =>
-    answers
-      .filter((a) => a.text)
-      .map((a) => {
-        const field = formFields.find((f) => f.questionId === a.questionId);
-        return field ? { label: field.label, text: a.text } : null;
-      })
-      .filter(Boolean) as { label: string; text: string }[];
+    resolveAnswers(answers, allQuestions).map((a) => ({
+      key: a.questionId,
+      label: a.hidden ? `${a.label} (hidden)` : a.label,
+      text: a.text,
+    }));
 
   return (
     <>
@@ -117,9 +126,10 @@ export default function RsvpsPage() {
       </div>
 
       {/* ─── STAT CARDS ───────────────────────────────────────────────── */}
-      <div data-tour="rsvps-stats" className="grid grid-cols-2 gap-3 mb-6">
+      <div data-tour="rsvps-stats" className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-6">
         <StatsCard label="Total RSVPs" value={totals.total} variant="primary" size="sm" icon={<ClipboardListIcon className="w-4 h-4" />} />
         <StatsCard label="Total Pax" value={totals.pax} variant="success" size="sm" icon={<UserGroupIcon className="w-4 h-4" />} />
+        <StatsCard label="Declined (RSVPs)" value={totals.declined} variant="secondary" size="sm" icon={<ClipboardListIcon className="w-4 h-4" />} />
       </div>
 
       {/* ─── FILTERS ──────────────────────────────────────────────────── */}
@@ -179,7 +189,7 @@ export default function RsvpsPage() {
                   <div className="pt-2 border-t border-gray-100 dark:border-gray-700">
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1">
                       {visible.map((item) => (
-                        <React.Fragment key={item.label}>
+                        <React.Fragment key={item.key}>
                           <span className="text-xs font-medium text-gray-500 dark:text-gray-400 truncate">{item.label}</span>
                           <span className="text-xs text-gray-700 dark:text-gray-300 truncate">{item.text}</span>
                         </React.Fragment>
@@ -219,7 +229,7 @@ export default function RsvpsPage() {
                   <td className="px-4 py-3">
                     <p className="font-medium text-gray-800 dark:text-gray-100">{r.guestName}</p>
                     {renderAnswers(r.answers ?? []).map((item) => (
-                      <p key={item.label} className="text-xs text-gray-400 dark:text-gray-500 truncate max-w-[180px]">
+                      <p key={item.key} className="text-xs text-gray-400 dark:text-gray-500 truncate max-w-[180px]">
                         {item.label}: {item.text}
                       </p>
                     ))}
@@ -256,8 +266,7 @@ export default function RsvpsPage() {
             qc.invalidateQueries({ queryKey: ["rsvps", eventId] });
           } catch (err) {
             console.error("RSVP save error", err);
-          } finally {
-            setModal({ open: false });
+            throw err; // the modal stays open and shows the error
           }
         }}
       />

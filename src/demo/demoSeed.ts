@@ -387,23 +387,59 @@ export const demoChecklist: ChecklistItem[] = TASKS.map(
 /**
  * Floor plan. Table items must share the id of their ApiTable row — FloorPlanPage
  * joins geometry to seating on that id, and syncTables() would otherwise append
- * duplicates in the default grid. Round diameters follow tableDimensions():
- * max(100, 60 + capacity * 6).
+ * duplicates in the default grid. Show all three table shapes.
  */
+const portrait = typeof window !== "undefined" && window.innerWidth < 650;
 export const demoFloorPlan: FloorItem[] = [
-  { id: "demo-stage", type: "stage", x: 330, y: 30, width: 240, height: 70,
-    meta: { label: "Stage" } },
-  { id: "demo-dancefloor", type: "danceFloor", x: 310, y: 320, width: 280, height: 180,
-    meta: { label: "Dance floor" } },
+  { id: "flower-west", type: "deco", meta: { art: "blooms" }, x: portrait ? 150 : 300, y: 68, width: 48, height: 48 },
+  { id: "flower-east", type: "deco", meta: { art: "blooms" }, x: portrait ? 402 : 552, y: 68, width: 48, height: 48 },
+  { id: "demo-stage", type: "stage", x: portrait ? 182 : 332, y: 68, width: 236, height: 70, meta: { label: "Stage" } },
+  {
+    id: "demo-dancefloor",
+    type: "danceFloor",
+    x: portrait ? 204 : 354,
+    y: portrait ? 430 : 230,
+    width: 192,
+    height: 178,
+    meta: { label: "Dance floor" },
+  },
 
-  { id: tableId(1), type: "table", x: 60,  y: 150, width: 120, height: 120,
-    meta: { shape: "round", capacity: 10 } },
-  { id: tableId(2), type: "table", x: 700, y: 150, width: 120, height: 120,
-    meta: { shape: "round", capacity: 10 } },
-  { id: tableId(3), type: "table", x: 66,  y: 350, width: 108, height: 108,
-    meta: { shape: "round", capacity: 8 } },
-  { id: tableId(4), type: "table", x: 706, y: 350, width: 100, height: 100,
-    meta: { shape: "round", capacity: 4 } },
+  {
+    id: tableId(1),
+    type: "table",
+    x: portrait ? 80 : 108,
+    y: portrait ? 204 : 94,
+    width: 152,
+    height: 152,
+    meta: { shape: "round", capacity: 10 },
+  },
+  {
+    id: tableId(2),
+    type: "table",
+    x: portrait ? 368 : 640,
+    y: portrait ? 204 : 94,
+    width: 152,
+    height: 152,
+    meta: { shape: "round", capacity: 10 },
+  },
+  {
+    id: tableId(3),
+    type: "table",
+    x: portrait ? 60 : 88,
+    y: portrait ? 700 : 388,
+    width: 192,
+    height: 110,
+    meta: { shape: "rect", capacity: 8 },
+  },
+  {
+    id: tableId(4),
+    type: "table",
+    x: portrait ? 376 : 648,
+    y: portrait ? 687 : 375,
+    width: 136,
+    height: 136,
+    meta: { shape: "square", capacity: 4 },
+  },
 ];
 
 // ─── Big Day ─────────────────────────────────────────────────────────────────
