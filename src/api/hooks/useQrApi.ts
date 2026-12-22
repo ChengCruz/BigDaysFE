@@ -3,6 +3,7 @@ import client from "../client";
 import { CheckInEndpoints, QrEndpoints } from "../endpoints";
 import type { CheckInResult, GenerateQrResult, QrToken } from "../../types/qr";
 import { trackAction } from "../../utils/analytics";
+import { assertCheckInSuccess } from "../../utils/checkInErrors";
 
 export function useQrListApi(eventId: string) {
   return useQuery<QrToken[]>({
@@ -47,8 +48,11 @@ export function useCheckInScanApi(eventId: string) {
   const qc = useQueryClient();
   return useMutation<CheckInResult, Error, string>({
     mutationFn: async (token: string) => {
-      const res = await client.post(CheckInEndpoints.scan, { token });
-      return res.data?.data ?? res.data;
+      // eventGuid: the server refuses (WRONG_EVENT) a token of any other event, so a host who runs
+      // two events never checks a guest into one while this screen shows the other.
+      const res = await client.post(CheckInEndpoints.scan, { token, eventGuid: eventId });
+      // Only a confirmed check-in resolves: no success toast, count or analytics otherwise.
+      return assertCheckInSuccess<CheckInResult>(res.data);
     },
     onSuccess: () => {
       trackAction("checkin", "scanned");
@@ -69,8 +73,8 @@ export function useForceCheckInApi(eventId: string) {
       const tokens: QrToken[] = Array.isArray(payload) ? payload : [];
       const tokenRec = tokens.find((t) => t.guestId === guestId);
       if (!tokenRec) throw new Error("Token could not be created for this guest");
-      const checkInRes = await client.post(CheckInEndpoints.scan, { token: tokenRec.token });
-      const result: CheckInResult = checkInRes.data?.data ?? checkInRes.data;
+      const checkInRes = await client.post(CheckInEndpoints.scan, { token: tokenRec.token, eventGuid: eventId });
+      const result = assertCheckInSuccess<CheckInResult>(checkInRes.data);
       return { ...result, token: tokenRec.token };
     },
     onSuccess: () => {
@@ -83,8 +87,8 @@ export function useForceCheckInApi(eventId: string) {
 export function useUndoCheckInApi() {
   const qc = useQueryClient();
   return useMutation<CheckInResult, Error, { token: string; eventId: string }>({
-    mutationFn: async ({ token }) => {
-      const res = await client.post(CheckInEndpoints.undo, { token });
+    mutationFn: async ({ token, eventId }) => {
+      const res = await client.post(CheckInEndpoints.undo, { token, eventGuid: eventId });
       return res.data?.data ?? res.data;
     },
     onSuccess: (_data, { eventId }) => {

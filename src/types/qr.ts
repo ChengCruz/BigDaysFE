@@ -23,4 +23,8 @@ export type CheckInErrorCode =
   | "TOKEN_NOT_FOUND"
   | "TOKEN_REVOKED"
   | "WRONG_DAY"
-  | "ALREADY_CHECKED_IN";
+  | "ALREADY_CHECKED_IN"
+  // The token's guest was removed (declined, pax 0, deleted) or is not in this event.
+  | "GUEST_INACTIVE"
+  // The token belongs to another event than the one on screen (sent as eventGuid). Nothing was written.
+  | "WRONG_EVENT";
