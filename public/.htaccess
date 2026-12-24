@@ -1,6 +1,10 @@
 <IfModule mod_rewrite.c>
   RewriteEngine On
 
+  # One canonical host: www keeps its own login storage, so send it to the apex.
+  RewriteCond %{HTTP_HOST} ^www\.bigdaysmanager\.com$ [NC]
+  RewriteRule ^ https://bigdaysmanager.com%{REQUEST_URI} [R=301,L]
+
   # Serve real files and directories normally.
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
