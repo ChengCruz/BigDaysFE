@@ -22,7 +22,7 @@
 // No API changes: this reads the same endpoints the planner pages already use
 // and joins them client-side on Guest.rsvpId.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   UserGroupIcon,
@@ -43,9 +43,11 @@ import { NoEventsState } from "../../molecules/NoEventsState";
 import { RsvpFormModal } from "../../molecules/RsvpFormModal";
 import QrStatusBadge from "../../molecules/QrStatusBadge";
 
+import { useRsvpDesign } from "../../../api/hooks/useRsvpDesignApi";
+import { useQuestionsLiveSync } from "../../../api/hooks/useFormFieldsApi";
 import { useEventContext } from "../../../context/EventContext";
 import { useAuth } from "../../../api/hooks/useAuth";
-import { useGuestsApi, type Guest } from "../../../api/hooks/useGuestsApi";
+import { useGuestsApi } from "../../../api/hooks/useGuestsApi";
 import {
   useRsvpsApi,
   useCreateRsvp,
@@ -54,7 +56,7 @@ import {
 } from "../../../api/hooks/useRsvpsApi";
 import { useTablesApi } from "../../../api/hooks/useTablesApi";
 import { useQrListApi } from "../../../api/hooks/useQrApi";
-import { useEventRsvpInternal } from "../../../api/hooks/useEventsApi";
+import { useFormFields } from "../../../api/hooks/useFormFieldsApi";
 import { useBudgetsApi } from "../../../api/hooks/useBudgetApi";
 import { useTransactionsApi } from "../../../api/hooks/useTransactionApi";
 import type { QrToken, QrStatus } from "../../../types/qr";
@@ -64,26 +66,14 @@ import { isDemoActive, DemoGate } from "../../../demo";
 import { buildGuestRows } from "../../../utils/guestExport";
 import { downloadCsv, downloadXlsx } from "../../../utils/exportUtils";
 import { trackAction } from "../../../utils/analytics";
+import {
+  buildParties,
+  summarizeParties,
+  resolveAnswers,
+  type Party,
+} from "../../../utils/guestSummary";
 
 // ─── Model ────────────────────────────────────────────────────────────────────
-
-type PartyState = "notComing" | "seated" | "needsSeat" | "awaitingGuest";
-
-interface Party {
-  key: string;
-  name: string;
-  phoneNo?: string;
-  /** Seats this party takes, the guest included, not a plus-one count. */
-  pax: number;
-  remarks?: string;
-  /** Absent for guest rows that were added without going through an RSVP. */
-  rsvp?: Rsvp;
-  /** The single Guest row. Absent when pax is 0, or not created yet. */
-  guest?: Guest;
-  /** Resolved table name, when seated. */
-  table?: string;
-  state: PartyState;
-}
 
 type Filter = "all" | "coming" | "needsSeat" | "notComing";
 
@@ -101,12 +91,6 @@ function qrStatusOf(token: QrToken | undefined): QrStatus {
   if (token.checkedInAt) return "CheckedIn";
   if (token.isRevoked) return "Revoked";
   return "Generated";
-}
-
-function partyStateOf(pax: number, guest: Guest | undefined): PartyState {
-  if (pax <= 0) return "notComing";
-  if (!guest) return "awaitingGuest";
-  return guest.tableId ? "seated" : "needsSeat";
 }
 
 /** Human status, deliberately not UNASSIGNED/ASSIGNED. */
@@ -135,16 +119,43 @@ function StatusPill({ party }: { party: Party }) {
 export default function CoupleGuestsPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { eventId, eventsLoading } = useEventContext()!;
+  const { eventId, event, eventsLoading } = useEventContext()!;
   const { userRole } = useAuth();
   const isReadOnly = userRole === 6;
 
-  const { data: rsvps = [], isLoading: rsvpsLoading, isError: rsvpsError } = useRsvpsApi(eventId!);
-  const { data: guests = [], isLoading: guestsLoading } = useGuestsApi(eventId!);
+  const {
+    data: rsvps = [],
+    isLoading: rsvpsLoading,
+    isError: rsvpsError,
+    refetch: refetchRsvps,
+  } = useRsvpsApi(eventId!);
+  const {
+    data: guests = [],
+    isLoading: guestsLoading,
+    isError: guestsError,
+    refetch: refetchGuests,
+  } = useGuestsApi(eventId!);
   const { data: tables = [] } = useTablesApi(eventId!);
   const { data: qrTokens = [] } = useQrListApi(eventId!);
-  const { data: formFields = [], isLoading: formFieldsLoading } =
-    useEventRsvpInternal(eventId ?? undefined);
+  // The full management list (hidden questions included, deleted ones not). The
+  // public list drops isActive, so it cannot say what is hidden, and it would
+  // make a hidden question's answer lose its label (G03).
+  const {
+    data: formFields = [],
+    isLoading: formFieldsLoading,
+    isError: formFieldsError,
+    refetch: refetchFormFields,
+  } = useFormFields(eventId ?? undefined);
+  // The saved design tells the Invitation card what to say. Error and "unknown"
+  // never pretend: they fall back to a plain "Open designer".
+  const {
+    data: design,
+    isLoading: designLoading,
+    isError: designError,
+  } = useRsvpDesign(eventId ?? "");
+  // Questions are edited in another tab (the designer) or another page; refetch
+  // them, the design and the internal template when that happens or on focus.
+  useQuestionsLiveSync(eventId ?? undefined);
   // Read-only, purely so the export carries gift amounts like planner mode
   // does, since couples have a Money section, so the data is theirs.
   const { data: budget } = useBudgetsApi(eventId!);
@@ -152,6 +163,23 @@ export default function CoupleGuestsPage() {
 
   const createRsvp = useCreateRsvp(eventId!);
   const updateRsvp = useUpdateRsvp(eventId!);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  // Back from the designer tab: re-read replies too, so the numbers are current.
+  useEffect(() => {
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        void refetchRsvps();
+        void refetchGuests();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [refetchRsvps, refetchGuests]);
 
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
@@ -181,94 +209,48 @@ export default function CoupleGuestsPage() {
     return map;
   }, [qrTokens]);
 
-  const answerLabels = useMemo(
-    () => new Map(formFields.map((f) => [f.questionId, f.label])),
-    [formFields]
+  const parties = useMemo<Party[]>(
+    () => buildParties(rsvps, guests, (id) => tableMap.get(id)),
+    [rsvps, guests, tableMap]
   );
 
-  /**
-   * Join each RSVP to its single Guest row on rsvpId. Guests with no rsvpId, or
-   * whose rsvpId no longer resolves, become parties of their own so nobody is
-   * silently hidden from the couple.
-   */
-  const parties = useMemo<Party[]>(() => {
-    const guestByRsvp = new Map<string, Guest>();
-    const looseGuests: Guest[] = [];
+  const summary = useMemo(() => summarizeParties(parties), [parties]);
 
-    for (const g of guests) {
-      // Defensive: if the backend ever emits more than one row per RSVP, keep
-      // the lowest guestIndex rather than letting later rows silently win.
-      if (!g.rsvpId) {
-        looseGuests.push(g);
-        continue;
-      }
-      const existing = guestByRsvp.get(g.rsvpId);
-      if (!existing || (g.guestIndex ?? 0) < (existing.guestIndex ?? 0)) {
-        guestByRsvp.set(g.rsvpId, g);
-      }
-    }
-
-    const fromRsvps: Party[] = rsvps.map((r) => {
-      // Guest.rsvpId holds the RSVP's *Guid*, not its int RsvpId; the list
-      // endpoint returns both (RsvpDetailDto.RsvpId is an int, RsvpGuid is the
-      // Guid), so joining on rsvpId misses every row and doubles the list.
-      const rid = r.rsvpGuid ?? r.rsvpId ?? r.id;
-      const guest = guestByRsvp.get(rid);
-      guestByRsvp.delete(rid);
-      const pax = r.noOfPax ?? guest?.pax ?? 0;
-      return {
-        key: `rsvp:${rid}`,
-        name: r.guestName || r.name || "Unnamed guest",
-        phoneNo: r.phoneNo,
-        pax,
-        remarks: r.remarks,
-        rsvp: r,
-        guest,
-        table: guest?.tableId ? tableMap.get(guest.tableId) : undefined,
-        state: partyStateOf(pax, guest),
-      };
-    });
-
-    // Guest rows whose RSVP is gone, plus guests added without an RSVP.
-    const orphans: Party[] = [...guestByRsvp.values(), ...looseGuests].map((g) => {
-      const pax = g.pax ?? g.noOfPax ?? 1;
-      return {
-        key: `guest:${g.guestId ?? g.id}`,
-        name: g.guestName || g.name || "Unnamed guest",
-        phoneNo: g.phoneNo,
-        pax,
-        remarks: g.remarks,
-        guest: g,
-        table: g.tableId ? tableMap.get(g.tableId) : undefined,
-        state: partyStateOf(pax, g),
-      };
-    });
-
-    return [...fromRsvps, ...orphans];
-  }, [rsvps, guests, tableMap]);
-
-  const stats = useMemo(() => {
-    const comingParties = parties.filter((p) => p.state !== "notComing");
-    return {
-      invited: parties.length,
-      coming: comingParties.reduce((s, p) => s + p.pax, 0),
-      needsSeat: parties.filter((p) => p.state === "needsSeat").length,
-    };
-  }, [parties]);
-
-  // Step 1's status line. The designer can only insert questions that already
-  // exist, so an empty list is worth nudging about rather than stating flatly.
-  // Stays blank while loading so it never flashes "Not set up yet" wrongly;
-  // that blank is a non-breaking space, not "", or the card would shrink and
-  // jitter the row height once the fetch lands.
+  // Step 1's status line. Four honest states, and failure is never one of the
+  // "zero questions" ones: a failed load says so and offers Retry (Q01).
+  // Zero questions is a valid setup ("Basic RSVP only"), not a fault.
+  // Stays blank while loading; that blank is a non-breaking space, not "", or
+  // the card would shrink and jitter the row height once the fetch lands.
   const questionsHint = useMemo(() => {
-    if (formFieldsLoading) return { label: " ", tone: "text-text/40" };
-    if (formFields.length === 0) return { label: "Not set up yet", tone: "text-primary" };
-    return {
-      label: `${formFields.length} question${formFields.length === 1 ? "" : "s"}`,
-      tone: "text-text/40",
-    };
-  }, [formFields, formFieldsLoading]);
+    if (formFieldsLoading) return { label: " ", tone: "text-text/40" };
+    if (formFieldsError) return { label: "Couldn’t load", tone: "text-red-500" };
+    const active = formFields.filter((q) => q.isActive !== false).length;
+    const hidden = formFields.length - active;
+    if (formFields.length === 0) return { label: "Basic RSVP only", tone: "text-text/40" };
+    const parts = [`${active} active`];
+    if (hidden > 0) parts.push(`${hidden} hidden`);
+    return { label: parts.join(" · "), tone: "text-text/40" };
+  }, [formFields, formFieldsLoading, formFieldsError]);
+
+  // Invitation card. Only a CONFIRMED published flag says "Published".
+  const invitation = useMemo(() => {
+    if (designLoading) return { label: " ", tone: "text-text/40", live: false };
+    if (designError) return { label: "Open designer", tone: "text-text/40", live: false };
+    if (design === null || design === undefined) return { label: "Create", tone: "text-primary", live: false };
+    if (design.isPublished === true) return { label: "Published", tone: "text-sect-guests", live: true };
+    if (design.isPublished === false) return { label: "Continue editing", tone: "text-primary", live: false };
+    return { label: "Open designer", tone: "text-text/40", live: false };
+  }, [design, designLoading, designError]);
+
+  const repliesLine =
+    summary.replies === 0
+      ? "No replies yet"
+      : `${summary.replies} ${summary.replies === 1 ? "reply" : "replies"} · ${summary.attendingPax} attending · ${summary.declinedParties} declined`;
+
+  const goToReplies = () => {
+    setFilter("all");
+    listRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -321,19 +303,23 @@ export default function CoupleGuestsPage() {
       />
     );
   if (rsvpsLoading || guestsLoading) return <PageLoader message="Loading your guests…" />;
-  if (rsvpsError)
+  // Either list failing means the numbers would be wrong (a missing Guest list
+  // would read as "everyone is unseated"), so neither is shown half-loaded.
+  if (rsvpsError || guestsError)
     return (
       <ErrorState
         message="We couldn’t load your guest list."
-        onRetry={() => window.location.reload()}
+        onRetry={() => {
+          void refetchRsvps();
+          void refetchGuests();
+        }}
       />
     );
 
-  const answersOf = (r?: Rsvp) =>
-    (r?.answers ?? [])
-      .filter((a) => a.text)
-      .map((a) => ({ label: answerLabels.get(a.questionId) ?? "", text: a.text }))
-      .filter((a) => a.label);
+  // Labels come from the full question list, so hidden and deleted questions
+  // keep their answers instead of dropping them. While that list is still
+  // loading or failed, unknown ids read "Question #ID" rather than disappearing.
+  const answersOf = (r?: Rsvp) => resolveAnswers(r?.answers, formFields);
 
   return (
     <div className="flex flex-col gap-5">
@@ -350,34 +336,16 @@ export default function CoupleGuestsPage() {
         </Dropdown>
       </div>
 
-      {/* ─── The three steps of getting guests in ────────────────────────── */}
-      {/* Every card carries a third line so the row stays even in height. Only
-          step 1 reflects real state, since the designer has no "is it done" signal
-          we can read here, so it states what its ↗ does instead of guessing. */}
+      {/* ─── Getting guests in ───────────────────────────────────────────── */}
+      {/* The main path is Design invite -> Preview -> Publish & Share -> Replies;
+          the designer owns the middle two. Questions are optional and can be
+          visited any time. Every card carries a third line so the row stays even. */}
       <div className="flex gap-2 overflow-x-auto pb-0.5">
-        {/* Questions come first: the designer inserts them as blocks, so they
-            have to exist before the invite can be laid out. */}
-        {/* /app/form-fields, not /app/events/:id/form-fields: the :id segment
-            is decorative (the page reads eventId from context, and every write
-            sends it in the body), and only this path matches the Guests section
-            in coupleSections.ts. The other one highlights Home. */}
-        <button
-          type="button"
-          onClick={() => navigate("/app/form-fields")}
-          className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-primary/15
-                     bg-white px-3 py-2.5 text-left transition-colors hover:border-primary/40"
-        >
-          <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">
-            Step 1
-          </span>
-          <span className="text-[13px] font-semibold text-text">What to ask</span>
-          <span className={`text-[10.5px] ${questionsHint.tone}`}>{questionsHint.label}</span>
-        </button>
         {/* In the demo this asks before leaving, instead of navigating away.
             The designer must open in a new tab (see below), and a new tab is a
             new sessionStorage, so it would never carry the demo flag and the
             visitor would land on /login with no explanation. Signup is the
-            honest destination — but going there is a one-way door, since
+            honest destination, but going there is a one-way door, since
             exitDemo() clears the flag and their seating work with it, so it
             takes a confirmation rather than a single stray click. */}
         {demo ? (
@@ -388,68 +356,182 @@ export default function CoupleGuestsPage() {
                        bg-white px-3 py-2.5 text-left transition-colors hover:border-primary/40"
           >
             <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">
-              Step 2
+              Step 1
             </span>
             <span className="text-[13px] font-semibold text-text">Design invite</span>
             <span className="text-[10.5px] text-primary">Free account needed</span>
           </button>
         ) : (
-          /* The designer must open in a new tab, never an in-app navigation. */
-          <a
-            href="/app/rsvps/designer-v3"
-            target="_blank"
-            rel="noopener noreferrer"
+          <div
+            data-testid="invitation-card"
             className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-primary/15
                        bg-white px-3 py-2.5 transition-colors hover:border-primary/40"
           >
             <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">
-              Step 2
+              Step 1
             </span>
-            <span className="text-[13px] font-semibold text-text">Design invite ↗</span>
+            {/* The designer must open in a new tab, never an in-app navigation.
+                A plain link, so a blocked popup still has a working fallback. */}
+            <a
+              href="/app/rsvps/designer"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[13px] font-semibold text-text hover:underline"
+            >
+              Design invite ↗
+            </a>
+            <span className={`text-[10.5px] font-semibold ${invitation.tone}`}>{invitation.label}</span>
             <span className="text-[10.5px] text-text/40">Opens in a new tab</span>
-          </a>
+            {invitation.live && event?.slug && (
+              <a
+                href={`/rsvp/${event.slug}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[10.5px] font-semibold text-primary underline"
+              >
+                View live
+              </a>
+            )}
+          </div>
         )}
-        <span
-          className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-sect-guests
-                     bg-sect-guests/10 px-3 py-2.5"
+
+        {/* /app/form-fields, not /app/events/:id/form-fields: the :id segment
+            is decorative (the page reads eventId from context, and every write
+            sends it in the body), and only this path matches the Guests section
+            in coupleSections.ts. The other one highlights Home. */}
+        {formFieldsError ? (
+          /* A failed question load keeps the card usable (the page is still one
+             click away) and puts Retry beside it. Two sibling buttons, never one
+             button nested in another. */
+          <div
+            className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-red-300
+                       bg-white px-3 py-2.5 text-left"
+          >
+            <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">
+              Optional
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate("/app/form-fields")}
+              className="text-left text-[13px] font-semibold text-text hover:underline"
+            >
+              Questions
+            </button>
+            <span role="alert" className="text-[10.5px] text-red-500">
+              Couldn’t load your questions.{" "}
+              <button
+                type="button"
+                onClick={() => void refetchFormFields()}
+                className="font-semibold underline"
+              >
+                Retry
+              </button>
+            </span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => navigate("/app/form-fields")}
+            className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-primary/15
+                       bg-white px-3 py-2.5 text-left transition-colors hover:border-primary/40"
+          >
+            <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">
+              Optional
+            </span>
+            <span className="text-[13px] font-semibold text-text">Questions</span>
+            <span className={`text-[10.5px] ${questionsHint.tone}`}>{questionsHint.label}</span>
+            {!formFieldsLoading && formFields.length === 0 && (
+              <span className="text-[10.5px] text-primary">Add optional questions</span>
+            )}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => navigate("/app/form-fields")}
+          className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-primary/15
+                     bg-white px-3 py-2.5 text-left transition-colors hover:border-primary/40"
         >
           <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">
-            Step 3
+            Built in
+          </span>
+          <span className="text-[13px] font-semibold text-text">Guest details</span>
+          <span className="text-[10.5px] text-text/40">Name, contact &amp; attendance</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={goToReplies}
+          className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-sect-guests
+                     bg-sect-guests/10 px-3 py-2.5 text-left transition-colors hover:bg-sect-guests/15"
+        >
+          <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">
+            Step 2
           </span>
           <span className="text-[13px] font-semibold text-sect-guests">Replies</span>
-          <span className="text-[10.5px] text-text/40">You’re here</span>
-        </span>
+          <span className="text-[10.5px] text-text/55">{repliesLine}</span>
+        </button>
       </div>
 
+      <p className="-mt-3 text-[12px] text-text/55">
+        Main path: Design invite → Preview → Publish &amp; Share → Replies. Preview and publish happen in the designer.
+      </p>
+
       {/* ─── Stats ───────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-3 gap-3">
+      {/* Units are in the labels. Replies is a row count of RSVPs ONLY: a decline
+          is a reply, a guest you added yourself is not. "People" are pax sums,
+          kept apart: coming (from replies), added by you, and the seats both
+          need together. A decline never enters the seat pool. No "waiting on"
+          figure: how many invites went out is unknown, so a pending number or a
+          reply rate would be invented. */}
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3" data-testid="guest-stats">
         <StatsCard
           label="Replies"
-          value={stats.invited}
+          value={summary.replies}
           variant="primary"
           size="sm"
           icon={<UserGroupIcon className="h-4 w-4" />}
         />
-        {/* "Replies" and "No table yet" are party counts, matching planner's
-            "Total Guests" and "Unassigned". This one is a pax sum, so the
-            label has to say so: planner writes "(pax)", couple says people. */}
         <StatsCard
           label="People coming"
-          value={stats.coming}
+          value={summary.attendingPax}
           variant="success"
           size="sm"
           icon={<CheckCircleIcon className="h-4 w-4" />}
         />
-        {/* A party count, like planner's "Unassigned", not the seating page's
-            "Seats needed", which sums pax. Different names on purpose. */}
         <StatsCard
-          label="No table yet"
-          value={stats.needsSeat}
+          label="Can’t make it (replies)"
+          value={summary.declinedParties}
+          variant="secondary"
+          size="sm"
+          icon={<ExclamationCircleIcon className="h-4 w-4" />}
+        />
+        <StatsCard
+          label="Added by you (people)"
+          value={summary.manualPax}
+          variant="accent"
+          size="sm"
+          icon={<PencilIcon className="h-4 w-4" />}
+        />
+        <StatsCard
+          label="Seats needed (people)"
+          value={summary.totalSeatNeed}
+          variant="primary"
+          size="sm"
+          icon={<UserGroupIcon className="h-4 w-4" />}
+        />
+        <StatsCard
+          label="No table yet (people)"
+          value={summary.unassignedPax}
           variant="warning"
           size="sm"
           icon={<ExclamationCircleIcon className="h-4 w-4" />}
         />
       </div>
+      <p className="-mt-3 text-[11.5px] text-text/45">
+        Replies counts invite replies only. “Added by you” and the seat totals include guests you
+        entered yourself.
+      </p>
 
       {/* ─── Filters + search ────────────────────────────────────────────── */}
       <div className="flex flex-col gap-3">
@@ -485,6 +567,7 @@ export default function CoupleGuestsPage() {
         </div>
       </div>
 
+      <div ref={listRef} className="scroll-mt-4" />
       {/* ─── The list ────────────────────────────────────────────────────── */}
       {visible.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-2xl border border-primary/10 bg-white px-6 py-12 text-center">
@@ -530,6 +613,8 @@ export default function CoupleGuestsPage() {
                         ? "Not coming"
                         : `${party.pax} seat${party.pax === 1 ? "" : "s"}`}
                       {party.phoneNo ? ` · ${party.phoneNo}` : ""}
+                      {/* No RSVP behind it: the host typed this one in. */}
+                      {!party.rsvp ? " · Added by you" : ""}
                     </span>
                   </span>
 
@@ -568,9 +653,18 @@ export default function CoupleGuestsPage() {
                     {answers.length > 0 && (
                       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
                         {answers.map((a) => (
-                          <div key={a.label} className="contents">
-                            <dt className="text-[12px] font-semibold text-text/50">{a.label}</dt>
-                            <dd className="text-[12px] text-text/80">{a.text}</dd>
+                          <div key={a.questionId} className="contents">
+                            <dt className="text-[12px] font-semibold text-text/50">
+                              {a.label}
+                              {a.hidden ? " (hidden)" : ""}
+                            </dt>
+                            <dd
+                              className={`text-[12px] ${
+                                a.answered ? "text-text/80" : "italic text-text/40"
+                              }`}
+                            >
+                              {a.text}
+                            </dd>
                           </div>
                         ))}
                       </dl>
@@ -658,8 +752,7 @@ export default function CoupleGuestsPage() {
             qc.invalidateQueries({ queryKey: ["guests", eventId] });
           } catch (err) {
             console.error("Couple guests save error", err);
-          } finally {
-            setModal({ open: false });
+            throw err; // the modal stays open and shows the error
           }
         }}
       />

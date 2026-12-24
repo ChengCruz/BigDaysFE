@@ -6,7 +6,6 @@ import XIcon from "@heroicons/react/outline/XIcon";
 import ChevronLeftIcon from "@heroicons/react/outline/ChevronLeftIcon";
 import ChevronRightIcon from "@heroicons/react/outline/ChevronRightIcon";
 import LogoutIcon from "@heroicons/react/outline/LogoutIcon";
-import UserCircleIcon from "@heroicons/react/outline/UserCircleIcon";
 
 import {
   CalendarIcon,
@@ -50,7 +49,7 @@ interface SidebarLink {
 const BASE_LINKS: SidebarLink[] = [
   { to: "/app/dashboard", label: "Dashboard", Icon: HomeIcon },
   { to: "/app/events", label: "Events", Icon: CalendarIcon, end: true },
-  { to: "/app/rsvps/designer-v3", label: "Design RSVP Card", Icon: PhotographIcon, sub: true, external: true },
+  { to: "/app/rsvps/designer", label: "Design RSVP Card", Icon: PhotographIcon, sub: true, external: true },
   { to: "/app/form-fields", label: "RSVP Questions", Icon: QuestionMarkCircleIcon, sub: true },
   { to: "/app/rsvps", label: "RSVPs", Icon: ClipboardListIcon, end: true },
   { to: "/app/guests", label: "Guests", Icon: UserGroupIcon, sub: true },
@@ -294,10 +293,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
               </button>
             )}
             {!collapsed ? (
-              <div className="flex items-center gap-3 px-2 py-2">
-                <div className="h-8 w-8 rounded-full bg-primary/10 dark:bg-white/10 grid place-items-center flex-shrink-0">
-                  <UserCircleIcon className="h-5 w-5 text-primary dark:text-white/70" />
-                </div>
+              <div className="flex items-center gap-2 px-2 py-2">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium truncate">{user?.email ?? ""}</p>
                   {displayRole && <p className="text-xs text-text/50 dark:text-white/40 truncate">{displayRole}</p>}

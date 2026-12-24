@@ -49,7 +49,8 @@ import {
  * v3: table 4 renamed off "Overflow".
  * v4: table 4 renamed again, to "Bride — Wong Family".
  */
-const STATE_KEY = "bigdays.demo.state.v4";
+// v5: illustrated room and mixed table shapes.
+const STATE_KEY = "bigdays.demo.state.v5";
 
 export type Payload = Record<string, unknown>;
 export type DemoRsvp = Record<string, unknown>;

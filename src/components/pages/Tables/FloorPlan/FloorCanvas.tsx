@@ -6,6 +6,9 @@ import { FloorTableItem } from "./FloorTableItem";
 import { FloorObstacleItem } from "./FloorObstacleItem";
 
 interface Props {
+  overview: boolean;
+  readOnly?: boolean;
+  onPartyDrag: (guest: { id: string; pax: number } | null) => void;
   floorItems: FloorItem[];
   tables: TableBase[];
   guests: Guest[];
@@ -32,6 +35,9 @@ interface Props {
 }
 
 export const FloorCanvas: React.FC<Props> = ({
+  overview,
+  readOnly,
+  onPartyDrag,
   floorItems,
   tables,
   guests,
@@ -57,6 +63,14 @@ export const FloorCanvas: React.FC<Props> = ({
   onResizeItem,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = React.useState({ width: 800, height: 500 });
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setSize({ width: el.clientWidth, height: el.clientHeight }));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const isPanning = useRef(false);
   const panStart = useRef({ x: 0, y: 0, px: 0, py: 0 });
 
@@ -99,7 +113,7 @@ export const FloorCanvas: React.FC<Props> = ({
       isPanning.current = true;
       panStart.current = { x: e.clientX, y: e.clientY, px: panX, py: panY };
     },
-    [panX, panY, zoom, snapEnabled, snapSize, toolMode, onSelect, onCanvasClick]
+    [panX, panY, zoom, snapEnabled, snapSize, toolMode, onSelect, onCanvasClick],
   );
 
   const handleMouseMove = useCallback(
@@ -109,7 +123,7 @@ export const FloorCanvas: React.FC<Props> = ({
       const dy = e.clientY - panStart.current.y;
       onPanChange(panStart.current.px + dx, panStart.current.py + dy);
     },
-    [onPanChange]
+    [onPanChange],
   );
 
   const handleMouseUp = useCallback(() => {
@@ -125,7 +139,7 @@ export const FloorCanvas: React.FC<Props> = ({
         onSelect(null);
       }
     },
-    [onDeleteSelected, onSelect]
+    [onDeleteSelected, onSelect],
   );
 
   const tableMap = new Map(tables.map((t) => [t.id, t]));
@@ -159,13 +173,15 @@ export const FloorCanvas: React.FC<Props> = ({
 
       const onMouseMove = (ev: MouseEvent) => updatePan(ev.clientX, ev.clientY);
       const onMouseUp = () => {
-        window.removeEventListener("mousemove", onMouseMove);
-        window.removeEventListener("mouseup", onMouseUp);
+        window.removeEventListener("pointermove", onMouseMove);
+        window.removeEventListener("pointerup", onMouseUp);
+        window.removeEventListener("pointercancel", onMouseUp);
       };
-      window.addEventListener("mousemove", onMouseMove);
-      window.addEventListener("mouseup", onMouseUp);
+      window.addEventListener("pointermove", onMouseMove);
+      window.addEventListener("pointerup", onMouseUp);
+      window.addEventListener("pointercancel", onMouseUp);
     },
-    [zoom, mmScale, onPanChange]
+    [zoom, mmScale, onPanChange],
   );
 
   return (
@@ -178,15 +194,15 @@ export const FloorCanvas: React.FC<Props> = ({
           linear-gradient(rgba(79,70,229,0.05) 1px, transparent 1px),
           linear-gradient(to bottom right, #f8fafc, #f1f5f9)`,
         backgroundSize: "40px 40px, 40px 40px, 100% 100%",
-        cursor: toolMode !== "select" ? "crosshair" : isPanning.current ? "grabbing" : "grab",
+        cursor: toolMode !== "select" ? "crosshair" : "grab",
         minHeight: 400,
         userSelect: "none",
       }}
       tabIndex={0}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
+      onPointerDown={handleMouseDown}
+      onPointerMove={handleMouseMove}
+      onPointerUp={handleMouseUp}
+      onPointerLeave={handleMouseUp}
       onKeyDown={handleKeyDown}
     >
       <div
@@ -208,6 +224,8 @@ export const FloorCanvas: React.FC<Props> = ({
             return (
               <div key={item.id} data-floor-item>
                 <FloorTableItem
+                  readOnly={readOnly}
+                  onPartyDrag={onPartyDrag}
                   item={item}
                   table={table}
                   assignedGuests={assigned}
@@ -249,8 +267,13 @@ export const FloorCanvas: React.FC<Props> = ({
 
       <div
         className="fp-no-print absolute bottom-3 right-3 bg-white/90 dark:bg-slate-800/90 backdrop-blur-sm border border-gray-200/80 dark:border-gray-700/80 rounded-lg overflow-hidden shadow-md z-20"
-        style={{ width: minimapW, height: minimapH + mmHeaderH, cursor: "pointer" }}
-        onMouseDown={handleMinimapMouseDown}
+        style={{
+          display: overview ? "block" : "none",
+          width: minimapW,
+          height: minimapH + mmHeaderH,
+          cursor: "pointer",
+        }}
+        onPointerDown={handleMinimapMouseDown}
       >
         <div className="px-2 py-0.5 text-[8px] text-gray-400 dark:text-gray-500 uppercase tracking-wider border-b border-gray-100 dark:border-gray-700/50 bg-gray-50/80 dark:bg-slate-900/50 font-medium select-none">
           Overview: drag to navigate
@@ -258,7 +281,13 @@ export const FloorCanvas: React.FC<Props> = ({
         <div className="relative" style={{ height: minimapH }}>
           {floorItems.map((item) => {
             const isTable = item.type === "table";
-            const bg = isTable ? "#7c3aed" : item.type === "stage" ? "#4f46e5" : item.type === "danceFloor" ? "#c7d2fe" : "#64748b";
+            const bg = isTable
+              ? "#b67163"
+              : item.type === "stage"
+                ? "#4f46e5"
+                : item.type === "danceFloor"
+                  ? "#c7d2fe"
+                  : "#64748b";
             return (
               <div
                 key={item.id}
@@ -284,8 +313,8 @@ export const FloorCanvas: React.FC<Props> = ({
               pointerEvents: "none",
               left: Math.max(0, -panX / zoom) * mmScale,
               top: Math.max(0, -panY / zoom) * mmScale,
-              width: ((containerRef.current?.clientWidth ?? 800) / zoom) * mmScale,
-              height: ((containerRef.current?.clientHeight ?? 500) / zoom) * mmScale,
+              width: (size.width / zoom) * mmScale,
+              height: (size.height / zoom) * mmScale,
             }}
           />
         </div>

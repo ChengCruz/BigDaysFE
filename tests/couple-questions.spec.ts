@@ -130,35 +130,39 @@ test.describe('Step 1 on the guest list points at the section-matching url', () 
     await page.reload();
     await page.waitForLoadState('networkidle');
 
-    await page.click('text=What to ask');
+    await page.getByRole('button', { name: /^Optional Questions/ }).click();
 
     await expect(page).toHaveURL(/\/app\/form-fields$/);
     // The url that would light up Home instead of Guests.
     await expect(page).not.toHaveURL(/\/app\/events\//);
   });
 
-  test('the steps read questions → design → replies, in that order', async ({ page }) => {
+  test('the main path reads design invite, then replies, with questions optional (J03)', async ({ page }) => {
     await forceCoupleMode(page);
     await gotoAuthenticated(page, '/app/guests');
     await page.waitForLoadState('networkidle');
 
-    // Order matters: the designer inserts questions as blocks, so they must
-    // exist first. Assert on position, not just presence.
-    const steps = page.locator('text=/^Step [123]$/');
-    await expect(steps).toHaveCount(3);
-    await expect(page.locator('text=What to ask')).toBeVisible();
-
-    const askBox = await page.locator('text=What to ask').boundingBox();
-    const designBox = await page.locator('text=Design invite ↗').boundingBox();
-    expect(askBox!.x).toBeLessThan(designBox!.x);
+    // Spec J03: Design invite -> Preview -> Publish & Share -> Replies, questions
+    // are an optional card. Assert on position, not just presence.
+    await expect(page.getByText(/Main path: Design invite → Preview → Publish & Share → Replies/)).toBeVisible();
+    const designBox = await page.getByRole('link', { name: /Design invite/ }).boundingBox();
+    const questionsBox = await page.getByRole('button', { name: /^Optional Questions/ }).boundingBox();
+    const repliesBox = await page.getByRole('button', { name: /^Step 2 Replies/ }).boundingBox();
+    expect(designBox!.x).toBeLessThan(questionsBox!.x);
+    expect(questionsBox!.x).toBeLessThan(repliesBox!.x);
+    await expect(page.getByText('Opens in a new tab')).toBeVisible();
   });
 
-  test('step 1 says so when no questions exist yet', async ({ page }) => {
+  test('step 1 reads "Basic RSVP only" when no questions exist yet', async ({ page }) => {
     await forceCoupleMode(page);
     await gotoAuthenticated(page, '/app/guests');
     await page.waitForLoadState('networkidle');
-    // The catch-all mock returns data: [], so eventRsvpInternal yields no questions.
-    await expect(page.locator('text=Not set up yet')).toBeVisible();
+    // The catch-all mock returns data: [], so the question list is empty. Zero
+    // questions is a valid setup (spec section 4), not a failure, so the old
+    // "Not set up yet" wording is gone. A failed load is covered in
+    // rsvp-host-summary.spec.ts (Q01).
+    await expect(page.locator('text=Basic RSVP only')).toBeVisible();
+    await expect(page.locator('text=Not set up yet')).toHaveCount(0);
   });
 });
 
@@ -169,18 +173,20 @@ test.describe('The list speaks to a couple, not to a form builder', () => {
 
   test('shows each question with a plain-language answer type', async ({ page }) => {
     await expect(page.locator('text=What would you like to eat?')).toBeVisible();
-    // "Pick one from a list", not "Dropdown"/"select".
-    await expect(page.locator('text=Pick one from a list')).toBeVisible();
+    // Spec 6.2 labels: "Dropdown", not the raw "select".
+    await expect(page.getByText('Dropdown', { exact: true })).toBeVisible();
     await expect(page.locator('text=Long answer')).toBeVisible();
     await expect(page.locator('body')).not.toContainText('Short Text');
   });
 
   test('marks a required question as one a guest must answer', async ({ page }) => {
-    await expect(page.locator('text=Must answer')).toBeVisible();
+    // Spec J05: rows read Required / Optional.
+    await expect(page.getByText('Required', { exact: true })).toBeVisible();
   });
 
   test('marks a deactivated question as hidden rather than deleted', async ({ page }) => {
-    await expect(page.locator('text=Hidden from invite')).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^Hidden \(1\)/ })).toBeVisible();
+    await expect(page.getByText('Hidden', { exact: true }).first()).toBeVisible();
   });
 
   test('offers a way back to the guest list', async ({ page }) => {
@@ -196,8 +202,9 @@ test.describe('The list speaks to a couple, not to a form builder', () => {
 test.describe('With no questions yet', () => {
   test('empty state invites a first question instead of showing a bare list', async ({ page }) => {
     await gotoCoupleQuestions(page, { questions: [] });
-    await expect(page.locator('text=No questions yet')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Add a question' }).first()).toBeVisible();
+    // Spec J05: zero questions is "Basic RSVP only", not a bare list or a failure.
+    await expect(page.getByText('Basic RSVP only')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add question' }).first()).toBeVisible();
   });
 });
 
@@ -206,21 +213,23 @@ test.describe('Hiding is offered as the reversible option, deleting as the final
     await gotoCoupleQuestions(page);
   });
 
-  test('hiding warns that answers are kept', async ({ page }) => {
-    await page.click('[aria-label="Hide Any song requests? from the invite"]');
-    await expect(page.locator('text=Answers guests already gave are kept')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Hide it' })).toBeVisible();
+  test('hiding is immediate and reversible, and says answers are kept', async ({ page }) => {
+    // Hide is the safe, reversible action, so it no longer asks first (J05).
+    const hidden = page.waitForRequest((r) => /\/question\/Deactivate/i.test(r.url()));
+    await page.click('[aria-label="Hide Any song requests?"]');
+    await hidden;
+    await expect(page.getByRole('status')).toContainText('their answers are kept');
   });
 
   test('deleting warns it cannot be undone and points at hiding', async ({ page }) => {
     await page.click('[aria-label="Delete Any song requests?"]');
     await expect(page.locator('text=This cannot be undone')).toBeVisible();
-    await expect(page.locator('text=hide it instead')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Hide it instead' })).toBeVisible();
   });
 
   test('a hidden question offers to be shown again, not hidden again', async ({ page }) => {
     await expect(
-      page.locator('[aria-label="Show Do you need a room? on the invite"]')
+      page.locator('[aria-label="Restore Do you need a room?"]')
     ).toBeVisible();
   });
 });
@@ -291,7 +300,7 @@ test.describe('Planner mode is untouched', () => {
     await page.waitForLoadState('networkidle');
 
     await expect(page.locator('text=Custom RSVP Fields')).toBeVisible();
-    await expect(page.locator('text=+ New Field')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add question' })).toBeVisible();
     await expect(page.locator('text=Dropdown')).toBeVisible();
   });
 });

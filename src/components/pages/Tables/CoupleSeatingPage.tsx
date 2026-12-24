@@ -441,7 +441,7 @@ export default function CoupleSeatingPage() {
                     }`}
                   >
                     {isOver
-                      ? "Over capacity"
+                      ? `Over capacity (${filled}/${t.capacity})`
                       : tight
                         ? `Only ${Math.max(free, 0)} left (will overfill)`
                         : fits

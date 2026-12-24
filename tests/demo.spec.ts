@@ -140,7 +140,7 @@ test.describe('Demo mode', () => {
     await enterDemo(page);
     await page.goto('/app/dashboard');
     // 4 of 10 seeded tasks done.
-    await expect(page.getByText(/40% ready/i)).toBeVisible();
+    await expect(page.getByText(/4\/10 tasks done/i)).toBeVisible();
     await expect(page.getByText(/6 things left/i)).toBeVisible();
   });
 
@@ -151,6 +151,26 @@ test.describe('Demo mode', () => {
     const body = page.locator('body');
     await expect(body).toContainText(/Daniel Ooi replied/i);
     await expect(body).not.toContainText('user-add');
+  });
+
+  test('floor plan moves a whole party and clears the capacity warning', async ({ page, isMobile }) => {
+    await enterDemo(page);
+    await page.goto('/app/tables/floorplan');
+    const warning = page.locator('.linen.crowded');
+    await expect(warning).toHaveCSS('background-color', 'rgb(196, 34, 50)');
+    const groom = page.locator('[data-table*="Groom"]');
+    if (isMobile || (page.viewportSize()?.width ?? 0) < 1024) {
+      await page.locator('.work > button').click();
+      const reject = page.getByRole('button', { name: 'Reject analytics' });
+      if (await reject.isVisible()) await reject.click();
+      await page.locator('[data-id]:visible').filter({ hasText: 'The Wong Family' }).click();
+      await page.locator('.chooser .option').filter({ hasText: 'Groom' }).click();
+    } else {
+      await page.locator('[data-table*="Wong"] .place').first().dragTo(groom);
+    }
+    await expect(groom.locator('small')).toContainText('10/10');
+    await expect(warning).toHaveCount(0);
+    await expect(page.locator('.numbers')).toContainText('24/32');
   });
 
   test('floor plan loads the seeded layout', async ({ page }) => {
@@ -318,7 +338,7 @@ test.describe('Demo gates', () => {
     await enterDemo(page);
     await page.goto('/app/form-fields');
 
-    await page.getByRole('button', { name: /Add a question/i }).first().click();
+    await page.getByRole('button', { name: /Add question/i }).first().click();
     await expect(page.getByText(/Create a free account to ask your own questions/i)).toBeVisible();
     await page.getByRole('button', { name: /Keep looking around/i }).click();
 

@@ -4,6 +4,38 @@ import { tokenStore } from "../utils/tokenStore";
 import { decodeJwt } from "../utils/jwtUtils";
 import { AuthEndpoints } from "./endpoints";
 import { installDemoAdapter } from "../demo";
+import { reportApiFailure } from "../utils/maintenance";
+
+declare module "axios" {
+  interface AxiosRequestConfig {
+    /**
+     * Marks a request as made on behalf of an anonymous guest (public RSVP
+     * page). A 401 on it is a plain failure: no token refresh, no redirect to
+     * /login, which would cover the invitation with the admin sign-in.
+     */
+    public?: boolean;
+  }
+}
+
+/**
+ * Endpoints a guest reaches without an account. Matched by path so a call site
+ * that forgets the `public` flag is still safe. Token routes are listed even
+ * though the backend currently wants a JWT there: a guest must never be sent to
+ * /login from them.
+ */
+const PUBLIC_PATHS = [
+  /\/event\/eventRsvp\/slug\//i,
+  /\/event\/eventRsvp\/[^/]+$/i,
+  /\/rsvp\/Create$/i,
+  /\/RsvpDesign\/share\//i,
+];
+
+function isPublicRequest(config: { url?: string; public?: boolean } | undefined): boolean {
+  if (!config) return false;
+  if (config.public) return true;
+  const path = (config.url ?? "").split("?")[0];
+  return PUBLIC_PATHS.some((re) => re.test(path));
+}
 
 /** Author sent on calls made before login, when there is no JWT to derive one from. */
 const ANONYMOUS_AUTHOR = "anonymous";
@@ -47,11 +79,15 @@ function processQueue(error: unknown, token: string | null) {
 client.interceptors.response.use(
   res => res,
   async error => {
+    reportApiFailure(error);
     const original = error.config;
 
-    // Only attempt refresh on 401, and not for the refresh/login endpoints themselves
+    // Only attempt refresh on 401, and not for the refresh/login endpoints
+    // themselves, nor for public guest requests (those just reject).
     if (
       error.response?.status !== 401 ||
+      !original ||
+      isPublicRequest(original) ||
       original._retry ||
       original.url === AuthEndpoints.refreshToken ||
       original.url === AuthEndpoints.login

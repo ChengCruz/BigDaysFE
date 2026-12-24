@@ -18,6 +18,7 @@ import { PlannerShell } from "../components/organisms/PlannerShell";
 import { HelpBubble } from "../components/organisms/HelpBubble";
 import { ExportBackupReminder } from "../components/organisms/ExportBackupReminder";
 import { WhatsNewAnnouncer } from "../components/organisms/WhatsNewAnnouncer";
+import { FeedbackNudgeBanner } from "../components/organisms/FeedbackNudgeBanner";
 import { TourProvider } from "../components/tour/TourProvider";
 import { NoEventsState } from "../components/molecules/NoEventsState";
 import { useEventContext } from "../context/EventContext";
@@ -51,7 +52,12 @@ function AppLayout() {
 
   return (
     <TourProvider>
-      <Shell>{showEmptyState ? <NoEventsState /> : <Outlet />}</Shell>
+      <Shell>
+        {/* Temporary: nudges a few members to reply to our feedback email. The backend
+            decides who sees it. Not for crew (role 6), the demo, or mid-onboarding. */}
+        {!showEmptyState && userRole !== 6 && !demo && <FeedbackNudgeBanner />}
+        {showEmptyState ? <NoEventsState /> : <Outlet />}
+      </Shell>
       {/* Planner only. Two reasons, both real:
           1. Couple mode swaps in Couple* page components on the SAME paths
              (see the mode checks below), but none of them carry `data-tour`
@@ -80,9 +86,12 @@ function AppLayout() {
 import EventsPage from "../components/pages/Events/EventsPage";
 // import EventFormModal from "../components/molecules/EventFormModal";
 import EditEventModal from "../components/pages/Events/EditEventModal";
+import NewEventModal from "../components/pages/Events/NewEventModal";
 
 import RsvpsPage from "../components/pages/RSVPs/RsvpsPage";
 import RsvpDesignV3Page from "../components/pages/RSVPs/RsvpDesignV3Page";
+import RsvpDesignV4Page from "../components/pages/RSVPs/RsvpDesignV4Page";
+import { RsvpDesignDispatcher, DesignerVersionGuard } from "../components/pages/RSVPs/RsvpDesignRouting";
 import RsvpSharePreviewPage from "../components/pages/RSVPs/RsvpSharePreviewPage";
 // import RsvpDetail from "../components/pages/RSVPs/RsvpDetail";
 // import rsvp from "../components/pages/RSVPs/NewRsvpModal";
@@ -168,7 +177,6 @@ import CoupleHomePage from "../components/pages/Dashboard/CoupleHomePage";
 
 import RSVPPublicPage from "../components/pages/Public/RSVPPublic/RSVPPublicPage";
 import RsvpBySlugPage from "../components/pages/Public/RSVPPublic/RsvpBySlugPage";
-import { EventFormModal } from "../components/molecules/EventFormModal";
 import { NewRsvpModal } from "../components/pages/RSVPs/NewRsvpModal";
 import { EditRsvpModal } from "../components/pages/RSVPs/EditRsvpModal";
 import { TableFormModal } from "../components/molecules/TableFormModal";
@@ -245,10 +253,7 @@ export default function AppRoutes() {
         {/* EVENTS */}
         <Route path="events" element={<Outlet />}>
           <Route index element={<EventsPage />} />
-          <Route
-            path="new"
-            element={<EventFormModal isOpen onClose={() => navigate(-1)} />}
-          />
+          <Route path="new" element={<NewEventModal />} />
           <Route path=":id/edit" element={<EditEventModal />} />
           <Route path=":id/form-fields" element={<FormFieldsRoute />} />
         </Route>
@@ -259,7 +264,9 @@ export default function AppRoutes() {
         {/* RSVPs (no :eventId in the URL) */}
         <Route path="rsvps" element={<Outlet />}>
           <Route index element={<RsvpsPage />} />
-          <Route path="designer-v3" element={<RsvpDesignV3Page />} />
+          <Route path="designer" element={<RsvpDesignDispatcher />} />
+          <Route path="designer-v3" element={<DesignerVersionGuard expected={3}><RsvpDesignV3Page /></DesignerVersionGuard>} />
+          <Route path="designer-v4" element={<DesignerVersionGuard expected={4}><RsvpDesignV4Page /></DesignerVersionGuard>} />
           <Route path="new" element={<NewRsvpModal />} />
           <Route path=":id/edit" element={<EditRsvpModal />} />
         </Route>
