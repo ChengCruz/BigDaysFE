@@ -19,7 +19,7 @@ interface BrandLogoProps {
 }
 
 const SRC = {
-  // New Year edition. To go back, point this at "/mybigday-logo.png" (1401x1107).
+  // New Year edition. To go back, point this at "/mybigday-logo.png" (688x544).
   full: "/mybigday-logo-newyear.png",
   dark: "/mybigday-logo-dark.png",
   light: "/mybigday-logo-light.png",
