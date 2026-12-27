@@ -19,16 +19,16 @@ interface BrandLogoProps {
 }
 
 const SRC = {
-  // Christmas edition. To go back, point this at "/mybigday-logo.png" (1401x1107).
-  full: "/mybigday-logo-xmas.png",
+  // New Year edition. To go back, point this at "/mybigday-logo.png" (688x544).
+  full: "/mybigday-logo-newyear.png",
   dark: "/mybigday-logo-dark.png",
   light: "/mybigday-logo-light.png",
 } as const;
 
 // Intrinsic size of the trimmed asset: set as width/height attrs so the browser
 // reserves the right space before the PNG loads (avoids layout shift).
-const INTRINSIC_W = 1375;
-const INTRINSIC_H = 1087;
+const INTRINSIC_W = 688;
+const INTRINSIC_H = 567;
 
 /**
  * App brand logo. Served from /public so the URL stays stable across builds.

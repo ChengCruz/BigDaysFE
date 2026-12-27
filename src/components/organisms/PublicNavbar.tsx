@@ -29,7 +29,7 @@ export function PublicNavbar() {
         backdropFilter: 'blur(12px)',
         WebkitBackdropFilter: 'blur(12px)',
         borderBottom: '1px solid rgba(42, 34, 30, 0.08)',
-        padding: '1.5rem 2.5rem',
+        padding: '0.8rem 2.5rem',
       }}
     >
       <div style={{ maxWidth: '1280px', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -39,7 +39,7 @@ export function PublicNavbar() {
           to="/"
           style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}
         >
-          <BrandLogo height={70} tone="full" />
+          <BrandLogo height={92} tone="full" />
         </NavLink>
 
         {/* Desktop nav */}

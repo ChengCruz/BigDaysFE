@@ -166,10 +166,10 @@ export default function RegisterPage() {
         <div style={{ position: 'relative', zIndex: 2 }}>
           <Link to="/" aria-label="Go to homepage" style={{ display: 'inline-block' }}>
             <img
-              src="/mybigday-logo-xmas.png"
+              src="/mybigday-logo-newyear.png"
               alt="My Big Day"
-              width={1375}
-              height={1087}
+              width={688}
+              height={567}
               style={{ height: 168, width: 'auto', display: 'block' }}
             />
           </Link>
