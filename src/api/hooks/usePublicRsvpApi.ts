@@ -34,17 +34,24 @@ export function usePublicRsvpDesign(
     enabled: !!token || !!eventGuid,
     staleTime: 5 * 60_000,
     queryFn: async (): Promise<RsvpDesign | null> => {
-      // A request that never got a response (offline, DNS, reset) is not the
-      // same as "this link is invalid": the page offers Retry for it.
-      let networkFailure = false;
+      // Keep transient failures so the page can offer Retry if neither lookup succeeds.
+      let lookupFailed = false;
+      const noteStatus = (status: number) => {
+        if (status === 429 || status >= 500) lookupFailed = true;
+      };
       const noteFailure = (err: unknown) => {
-        if (axios.isAxiosError(err) && !err.response) networkFailure = true;
+        if (!axios.isAxiosError(err) || !err.response) {
+          lookupFailed = true;
+        } else {
+          noteStatus(err.response.status);
+        }
       };
 
       // 1. Try backend public endpoint (token)
       if (token) {
         try {
           const res = await client.get(PublicRsvpEndpoints.designByToken(token), { public: true });
+          noteStatus(Number(res.data?.statusCode));
           const apiData = res.data?.data ?? res.data;
           if (apiData?.design) {
             const design = mapToFrontendDesign(apiData as ApiRsvpDesign) as RsvpDesign;
@@ -66,6 +73,7 @@ export function usePublicRsvpDesign(
       if (eventGuid) {
         try {
           const designRes = await client.get(RsvpDesignEndpoints.get(eventGuid), { public: true });
+          noteStatus(Number(designRes.data?.statusCode));
           const apiData = designRes.data?.data ?? designRes.data;
           if (apiData?.design) {
             const design = mapToFrontendDesign(apiData as ApiRsvpDesign) as RsvpDesign;
@@ -75,7 +83,10 @@ export function usePublicRsvpDesign(
             if (!design.formFieldConfigs?.length) {
               try {
                 const fieldsRes = await client.get(`/question/GetQuestions/${eventGuid}`, { public: true });
-                const raw: any[] = fieldsRes.data?.data ?? [];
+                const raw = fieldsRes.data?.data;
+                if (envelopeError(fieldsRes.data) || !Array.isArray(raw)) {
+                  throw new Error("Could not load RSVP questions");
+                }
                 design.formFieldConfigs = raw.map((r) => ({
                   questionId: String(r.questionId ?? r.id ?? ""),
                   id: String(r.questionId ?? r.id ?? ""),
@@ -93,7 +104,8 @@ export function usePublicRsvpDesign(
                   order: r.order ?? 0,
                 }));
               } catch {
-                design.formFieldConfigs = [];
+                lookupFailed = true;
+                throw new Error("Could not load RSVP questions");
               }
             }
             return design;
@@ -104,7 +116,7 @@ export function usePublicRsvpDesign(
         }
       }
 
-      if (networkFailure) throw new Error("Could not reach the server");
+      if (lookupFailed) throw new Error("Could not load the RSVP form");
       return null;
     },
   });
@@ -186,6 +198,9 @@ function fromCodes(status: number | undefined, errorCode: unknown): RsvpSubmitEr
     return new RsvpSubmitError("closed", MSG_CLOSED);
   }
   if (errorCode === "CAPTCHA_FAILED") return new RsvpSubmitError("captcha", MSG_CAPTCHA);
+  if (errorCode === "INVALID_RSVP_QUESTION") {
+    return new RsvpSubmitError("validation", "The RSVP questions have changed. Reload the form and try again.");
+  }
   if (status === 400) return new RsvpSubmitError("validation", MSG_VALIDATION);
   // The server refused the party size (negative, or not matching the choice): nothing was saved.
   if (errorCode === "INVALID_GUEST_COUNT" || errorCode === "ATTENDANCE_COUNT_MISMATCH") {
