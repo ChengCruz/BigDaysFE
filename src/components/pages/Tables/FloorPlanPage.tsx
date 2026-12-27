@@ -330,10 +330,24 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
     }
   };
 
+  const lastMove = useRef(0);
+  useEffect(
+    () => () => {
+      lastMove.current = -1;
+      toast.dismiss("seat-move");
+      toast.dismiss("seat-over");
+    },
+    [],
+  );
+
   const unassignWithUndo = useCallback(
     (guestId: string, previousTableId: string, guestName: string) => {
+      const move = ++lastMove.current;
+      toast.dismiss("seat-move");
       unassignGuest.mutate(guestId, {
         onSuccess: () => {
+          if (move !== lastMove.current) return;
+          toast.dismiss("seat-over");
           toast(
             (t) => (
               <div className="flex items-center gap-3">
@@ -341,6 +355,9 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
                 <button
                   className="text-xs font-semibold text-primary hover:text-button underline"
                   onClick={() => {
+                    toast.dismiss(t.id);
+                    if (move !== lastMove.current) return;
+                    lastMove.current++;
                     assignGuest.mutate(
                       { guestId, tableId: previousTableId },
                       {
@@ -348,7 +365,6 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
                         onError: () => toast.error("Could not undo"),
                       },
                     );
-                    toast.dismiss(t.id);
                   }}
                 >
                   Undo
@@ -356,6 +372,7 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
               </div>
             ),
             {
+              id: "seat-move",
               duration: 6000,
               style: { background: "#1f2937", color: "#fff" },
             },
@@ -367,14 +384,6 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
     [unassignGuest, assignGuest],
   );
 
-  const lastMove = useRef(0);
-  useEffect(
-    () => () => {
-      lastMove.current = -1;
-      toast.dismiss("seat-move");
-    },
-    [],
-  );
   const handleDropGuest = useCallback(
     (tableId: string, guestId: string) => {
       if (isReadOnly) return;
@@ -395,6 +404,7 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
         return;
       }
       const move = ++lastMove.current;
+      toast.dismiss("seat-move");
       assignGuest.mutate(
         { guestId, tableId },
         {
@@ -1364,7 +1374,6 @@ function FloorPlanEditor({ initialItems, eventId }: { initialItems: FloorItem[];
               </button>
               <button
                 onClick={() => {
-                  lastMove.current++;
                   unassignWithUndo(occupiedMenu.guestId, occupiedMenu.tableId, occupiedMenu.guestName);
                   setOccupiedMenu(null);
                 }}
