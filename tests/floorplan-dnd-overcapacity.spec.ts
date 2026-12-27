@@ -192,3 +192,20 @@ for (const palette of ['rose', 'slate'] as const) {
     });
   });
 }
+
+test('reassigning a party dismisses its stale Unassign undo', async ({ page }) => {
+  const calls = await seed(page, 'rose', 'planner');
+  await open(page, '/app/tables/floorplan');
+  await moveParty(page, 'Table 5');
+  const table = page.locator('[data-table="Table 5"]');
+  await expect(table).toContainText('5/5');
+  await table.locator('.place[data-party]').first().click();
+  await page.getByRole('button', { name: /Unassign from table/ }).click();
+  await expect(table).toContainText('0/5');
+  await expect(page.getByText('Unassigned Big Party')).toBeVisible();
+
+  await moveParty(page, 'Table 3');
+  await expect(page.locator('[data-table="Table 3"]')).toContainText('5/4');
+  await expect(page.getByText('Unassigned Big Party')).toHaveCount(0);
+  expect(calls.assign).toEqual([T5, T4]);
+});
