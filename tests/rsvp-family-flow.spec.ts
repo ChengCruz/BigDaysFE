@@ -850,6 +850,21 @@ test.describe('legacy designs', () => {
 // ── A12: the token page behaves like the slug page ───────────────────────────
 
 test.describe('A12: token page', () => {
+  test('retries a token lookup after a temporary server error', async ({ page }) => {
+    test.setTimeout(45_000);
+    await mockPublicRsvp(page, { tokenDesign: true });
+    let unavailable = true;
+    await page.route('**/RsvpDesign/share/**', (route) =>
+      unavailable ? route.fulfill({ status: 503, json: { message: 'Unavailable' } }) : route.fallback(),
+    );
+
+    await page.goto(TOKEN_URL);
+    await expect(page.getByTestId('rsvp-load-error')).toBeVisible({ timeout: 20_000 });
+    unavailable = false;
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect(page.getByRole('radiogroup', { name: 'Will you be joining us?' })).toBeVisible();
+  });
+
   test('uses the same flow, and never asks hidden questions', async ({ page }) => {
     const mock = await mockPublicRsvp(page, {
       tokenDesign: true,
