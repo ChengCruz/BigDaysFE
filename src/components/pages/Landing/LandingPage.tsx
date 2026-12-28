@@ -1,564 +1,266 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
+import { useRef, useState } from "react";
+import { Link } from "react-router";
 
-import { isDemoEnabled } from "../../../demo";
+import { DEMO_EVENT_DATE, isDemoEnabled } from "../../../demo";
+import "./LandingPage.css";
 
-type Countdown = { days: string; hours: string; minutes: string; seconds: string };
+type InviteDesign = { name: string; tone: string; image: string; dark?: boolean };
 
-function formatDateInput(date: Date) {
-  return date.toISOString().slice(0, 10);
-}
-
-function getCountdown(target: string): Countdown {
-  const diff = Math.max(new Date(target).getTime() - Date.now(), 0);
-  const pad = (n: number) => n.toString().padStart(2, "0");
-  return {
-    days:    pad(Math.floor(diff / (1000 * 60 * 60 * 24))),
-    hours:   pad(Math.floor((diff / (1000 * 60 * 60)) % 24)),
-    minutes: pad(Math.floor((diff / (1000 * 60)) % 60)),
-    seconds: pad(Math.floor((diff / 1000) % 60)),
-  };
-}
-
-const howItWorksSteps = [
-  {
-    num: "01",
-    title: "Create Your Event",
-    desc: "Set your wedding date, add event details, and get your personalised planning dashboard ready in minutes.",
-  },
-  {
-    num: "02",
-    title: "Share Your RSVP Link",
-    desc: "Guests receive a beautiful, branded RSVP page. No logins needed, just one tap to respond.",
-  },
-  {
-    num: "03",
-    title: "Manage Guests & Seating",
-    desc: "Track every response, dietary need, and table assignment, all in one real-time view.",
-  },
-  {
-    num: "04",
-    title: "Check In on the Day",
-    desc: "Scan QR codes at the entrance for instant check-in. No clipboards, no confusion.",
-  },
+// The same backgrounds the RSVP designer offers, so the hero shows real designs.
+const inviteDesigns: InviteDesign[] = [
+  { name: "Wildflowers", tone: "#d39175", image: "/backgrounds/bg-03c-wildflower-peach.webp" },
+  { name: "Eucalyptus", tone: "#829b87", image: "/backgrounds/bg-05c-eucalyptus.webp" },
+  { name: "Midnight", tone: "#404359", image: "/backgrounds/bg-06-celestial-midnight.webp", dark: true },
+  { name: "Misty mountains", tone: "#ae9779", image: "/backgrounds/bg-01-misty-mountains.webp" },
 ];
 
-const services = [
+const tools = [
   {
-    num: "01",
-    category: "RSVP",
-    title: <>Guest RSVPs &amp; <em>Responses</em></>,
-    desc: "Create beautiful RSVP pages, track guest responses in real time, and manage dietary preferences automatically.",
+    title: "Design your RSVP",
+    desc: "Set the date, add a venue and choose a look. Send one link so guests can reply without creating an account.",
+    img: "/showcase/landing/rsvp.webp",
+    alt: "The RSVP designer with a live phone preview of the invitation",
     href: "/features#rsvp-designer",
+    more: "More about RSVP pages",
   },
   {
-    num: "02",
-    category: "Seating",
-    title: <>Tables &amp; <em>Seating Charts</em></>,
-    desc: "Design seating arrangements with an intuitive interface. Assign guests, print charts, and rearrange with ease.",
+    title: "Track replies",
+    desc: "Find a guest by name and check how many people are in each party.",
+    img: "/showcase/landing/guests.webp",
+    alt: "The guest list with party sizes, tables and RSVP status",
+    href: "/features#guest-management",
+    more: "More about the guest list",
+  },
+  {
+    title: "Plan the room",
+    desc: "Arrange tables and move whole parties together. See how many seats are still free.",
+    img: "/showcase/landing/floorplan.webp",
+    alt: "The floor plan with round tables, a stage, a dance floor and the guest panel",
     href: "/features#seating-floor-plan",
+    more: "More about seating",
   },
   {
-    num: "03",
-    category: "Planning",
-    title: <>Events &amp; <em>Budgeting</em></>,
-    desc: "Keep every event, vendor, and budget item in one place. From engagement party to honeymoon, nothing gets lost.",
+    title: "Follow the budget",
+    desc: "Compare vendor payments with your budget as you book the details.",
+    img: "/showcase/landing/budget.webp",
+    alt: "The budget page with total budget, spending by category and transactions",
     href: "/features#budget",
+    more: "More about the budget",
   },
 ];
 
-const botanicalSvg = (
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    viewBox="0 0 400 500"
-    style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0.4 }}
-    aria-hidden
-  >
-    <g fill="none" stroke="#FAF6EF" strokeWidth="1.5" strokeLinecap="round">
-      <path d="M100 480 Q110 380 130 300 Q150 220 140 120" />
-      <path d="M130 340 Q100 320 80 290" />
-      <path d="M135 310 Q165 295 185 270" />
-      <path d="M130 260 Q105 245 85 220" />
-      <path d="M135 230 Q165 215 185 190" />
-      <path d="M138 180 Q115 170 95 145" />
-      <path d="M300 480 Q295 400 310 330 Q325 260 320 180" />
-      <path d="M310 350 Q340 335 360 310" />
-      <path d="M305 290 Q280 275 260 250" />
-      <path d="M312 240 Q340 225 360 200" />
-      <ellipse cx="80"  cy="290" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-      <ellipse cx="185" cy="270" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-      <ellipse cx="85"  cy="220" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-      <ellipse cx="185" cy="190" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-      <ellipse cx="95"  cy="145" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-      <ellipse cx="360" cy="310" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-      <ellipse cx="260" cy="250" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-      <ellipse cx="360" cy="200" rx="8" ry="4" fill="#FAF6EF" opacity="0.6" />
-    </g>
-  </svg>
-);
+const steps = [
+  { title: "Create your event", desc: "Set the date and venue. Your planning dashboard is ready in minutes." },
+  { title: "Share your RSVP link", desc: "Guests open your invitation and reply. They never need to log in." },
+  { title: "Seat your guests", desc: "See replies and dietary needs as they arrive, then give every party a table." },
+  { title: "Check in on the day", desc: "Scan guest QR codes at the entrance and see who has arrived." },
+];
 
-export default function LandingPage() {
-  const navigate = useNavigate();
+const faqs = [
+  // Describes /demo, so it only makes sense while the demo is switched on.
+  ...(isDemoEnabled
+    ? [{
+        q: "What can I try in the sample wedding?",
+        a: "Look through the guest list, seat a party and follow the budget for Aisha and Wei Ming's wedding. It is the real planner with sample data. You don't need an account, and nothing you change is saved.",
+      }]
+    : []),
+  {
+    q: "Do my guests need to sign up?",
+    a: "No. They can respond directly through the RSVP link you share.",
+  },
+  {
+    q: "Can I keep a family together?",
+    a: "Yes. One RSVP represents one party. The planner counts everyone in that party when checking table space.",
+  },
+  {
+    q: "How does check-in work?",
+    a: "On the day, your team can scan guest QR codes at the entrance.",
+  },
+];
 
-  const defaultDate = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 90);
-    return formatDateInput(d);
-  }, []);
+// Follows the sample wedding, whose date always rolls forward to the next 14 March.
+const inviteDate = [
+  DEMO_EVENT_DATE.getDate(),
+  DEMO_EVENT_DATE.getMonth() + 1,
+  DEMO_EVENT_DATE.getFullYear(),
+].map((n) => String(n).padStart(2, "0")).join(" · ");
 
-  const [targetDate, setTargetDate] = useState(defaultDate);
-  const [countdown, setCountdown] = useState(() => getCountdown(defaultDate));
+/**
+ * The page's main action. The demo link is a full page load, not a router
+ * navigation, because /demo sets a flag the providers only read on first render.
+ * /login sends visitors who are already signed in straight to their dashboard.
+ */
+function PrimaryCta() {
+  return isDemoEnabled ? (
+    <a className="lp-pill" href="/demo">Try a sample wedding <span aria-hidden>→</span></a>
+  ) : (
+    <Link className="lp-pill" to="/login">Start planning <span aria-hidden>→</span></Link>
+  );
+}
 
-  useEffect(() => {
-    const id = setInterval(() => setCountdown(getCountdown(targetDate)), 1000);
-    return () => clearInterval(id);
-  }, [targetDate]);
-
-  const countdownUnits = [
-    { label: "days",    value: countdown.days },
-    { label: "hrs",     value: countdown.hours },
-    { label: "min",     value: countdown.minutes },
-    { label: "sec",     value: countdown.seconds },
-  ] as const;
+function InvitationPreview() {
+  const [selected, setSelected] = useState(0);
+  const card = (offset: number) => {
+    const design = inviteDesigns[(selected + offset) % inviteDesigns.length];
+    return {
+      "data-dark": design.dark || undefined,
+      style: { backgroundImage: `url(${design.image})` },
+    };
+  };
 
   return (
-    <div style={{ fontFamily: 'var(--font-serif)', color: '#2A221E', overflowX: 'hidden' }}>
+    <section aria-label="Sample invitation">
+      <div className="lp-stage">
+        <div className="lp-card lp-card-left" aria-hidden {...card(1)}><div className="lp-monogram">A</div></div>
+        <div className="lp-card lp-card-right" aria-hidden {...card(2)}><div className="lp-monogram">W</div></div>
+        <div className="lp-card" data-testid="invite-card" {...card(0)}>
+          <div className="lp-tiny">Together with our families</div>
+          <div className="lp-names">Aisha<span>&amp;</span>Wei Ming</div>
+          <div className="lp-date">{inviteDate}</div>
+          <div className="lp-tiny">Kuala Lumpur</div>
+          {isDemoEnabled ? (
+            <a className="lp-rsvp" href="/demo" aria-label="RSVP: open the sample wedding">RSVP</a>
+          ) : (
+            <span className="lp-rsvp" aria-hidden>RSVP</span>
+          )}
+        </div>
+      </div>
+      <div className="lp-swatches" role="group" aria-label="Try a design">
+        <span aria-hidden>Try a design</span>
+        {inviteDesigns.map((design, i) => (
+          <button
+            key={design.name}
+            type="button"
+            aria-label={design.name}
+            aria-pressed={i === selected}
+            onClick={() => setSelected(i)}
+          >
+            <span style={{ background: design.tone }} />
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
 
-      {/* ══════════════════════════════
-          HERO
-      ══════════════════════════════ */}
-      <section
-        className="px-6 md:px-10 pt-12 md:pt-40 pb-16 md:pb-24"
-        style={{
-          minHeight: '100vh',
-          display: 'flex',
-          alignItems: 'center',
-          background: `
-            radial-gradient(ellipse 80% 60% at 20% 30%, rgba(180, 84, 58, 0.12), transparent 60%),
-            radial-gradient(ellipse 60% 50% at 90% 80%, rgba(107, 122, 75, 0.10), transparent 60%),
-            #FAF6EF
-          `,
-          position: 'relative',
-          overflow: 'hidden',
-        }}
-      >
-        <div
-          style={{
-            maxWidth: '1280px',
-            margin: '0 auto',
-            width: '100%',
-            display: 'grid',
-            gap: '4rem',
-            alignItems: 'center',
-          }}
-          className="grid-cols-1 md:grid-cols-[1.2fr_0.8fr]"
-        >
-          {/* Left: Copy */}
+function ProductShowcase() {
+  const [selected, setSelected] = useState(0);
+  const zoomRef = useRef<HTMLDialogElement>(null);
+  const tool = tools[selected];
+
+  return (
+    <section className="lp-feature" id="features">
+      <div className="lp-wrap">
+        <div className="lp-small">Inside MYBigDay</div>
+        <h2>See how the plans <i>come together.</i></h2>
+        <div className="lp-grid">
           <div>
-            <div className="eyebrow" style={{ marginBottom: '1.5rem', animationDelay: '0.1s' }}>
-              The Wedding Planner Platform
-            </div>
-            <h1
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontWeight: 300,
-                lineHeight: 1.05,
-                letterSpacing: '-0.02em',
-                fontSize: 'clamp(3rem, 8vw, 6.5rem)',
-                marginBottom: '2rem',
-              }}
-            >
-              <span style={{ display: 'block' }}>Your day,</span>
-              <span style={{ display: 'block' }}>
-                planned <em style={{ fontStyle: 'italic', color: '#B4543A' }}>with</em>
-              </span>
-              <span style={{ display: 'block', fontStyle: 'italic', color: '#B4543A' }}>intention.</span>
-            </h1>
-            <p
-              style={{
-                color: '#6B5D50',
-                fontSize: '1.25rem',
-                maxWidth: '30rem',
-                marginBottom: '3rem',
-                lineHeight: 1.7,
-              }}
-            >
-              From beautiful RSVP pages to seating charts and guest management: everything for your perfect day, beautifully organised in one place.
-            </p>
-            <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+            {tools.map((t, i) => (
               <button
-                className="landing-btn"
-                onClick={() => navigate("/login")}
+                key={t.title}
+                type="button"
+                className="lp-tab"
+                aria-pressed={i === selected}
+                onClick={() => setSelected(i)}
               >
-                Begin Your Story →
+                <b>{t.title}</b>
+                <span>{t.desc}</span>
               </button>
-              {/* Secondary, and deliberately so: the demo is for visitors not yet
-                  ready to sign up. Full page load, not navigate(), because /demo
-                  sets a flag the providers only read on first render. */}
-              {isDemoEnabled && (
-                <a className="landing-btn landing-btn-outline" href="/demo">
-                  See a live demo
-                </a>
-              )}
-            </div>
+            ))}
           </div>
-
-          {/* Right: Visual frame with countdown badge */}
-          <div className="hidden md:block" style={{ position: 'relative', height: '540px' }}>
-            {/* Gradient frame */}
-            <div
-              style={{
-                position: 'absolute',
-                inset: 0,
-                borderRadius: '260px 260px 8px 8px',
-                overflow: 'hidden',
-                background: 'linear-gradient(135deg, #d4a574 0%, #B4543A 50%, #5C1F1B 100%)',
-                boxShadow: '0 30px 80px rgba(92, 31, 27, 0.25)',
-              }}
+          <div>
+            <button
+              type="button"
+              className="lp-preview"
+              aria-label={`Enlarge screenshot: ${tool.title}`}
+              onClick={() => zoomRef.current?.showModal()}
             >
-              {/* Radial overlay */}
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  background: `
-                    radial-gradient(circle at 30% 20%, rgba(255, 220, 180, 0.4), transparent 50%),
-                    radial-gradient(circle at 70% 70%, rgba(92, 31, 27, 0.3), transparent 60%)
-                  `,
-                }}
-              />
-              {botanicalSvg}
-            </div>
-
-            {/* Countdown badge */}
-            <div
-              style={{
-                position: 'absolute',
-                bottom: '-30px',
-                left: '-30px',
-                background: '#FAF6EF',
-                padding: '1.5rem 2rem',
-                border: '1px solid #EDE4D3',
-                boxShadow: '0 20px 40px rgba(0,0,0,0.08)',
-                zIndex: 3,
-                minWidth: '260px',
-              }}
-            >
-              <div
-                style={{
-                  fontFamily: 'var(--font-label)',
-                  fontSize: '0.65rem',
-                  letterSpacing: '0.3em',
-                  textTransform: 'uppercase',
-                  color: '#6B5D50',
-                  marginBottom: '0.75rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.5rem',
-                }}
-              >
-                <label htmlFor="wedding-date-hero">Countdown to</label>
-                <input
-                  id="wedding-date-hero"
-                  type="date"
-                  value={targetDate}
-                  onChange={e => setTargetDate(e.target.value)}
-                  style={{
-                    fontFamily: 'var(--font-label)',
-                    fontSize: '0.65rem',
-                    letterSpacing: '0.1em',
-                    border: 'none',
-                    borderBottom: '1px solid #EDE4D3',
-                    background: 'transparent',
-                    color: '#6B5D50',
-                    outline: 'none',
-                    cursor: 'pointer',
-                  }}
-                />
-              </div>
-              <div style={{ display: 'flex', gap: '1.25rem' }}>
-                {countdownUnits.map(({ label, value }) => (
-                  <div key={label} style={{ textAlign: 'center' }}>
-                    <span
-                      style={{
-                        fontFamily: 'var(--font-display)',
-                        fontStyle: 'italic',
-                        fontSize: '2.25rem',
-                        color: '#B4543A',
-                        fontWeight: 300,
-                        lineHeight: 1,
-                        display: 'block',
-                      }}
-                    >
-                      {value}
-                    </span>
-                    <span
-                      style={{
-                        fontFamily: 'var(--font-label)',
-                        fontSize: '0.6rem',
-                        letterSpacing: '0.2em',
-                        textTransform: 'uppercase',
-                        color: '#6B5D50',
-                        display: 'block',
-                        marginTop: '0.25rem',
-                      }}
-                    >
-                      {label}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ══════════════════════════════
-          SERVICES
-      ══════════════════════════════ */}
-      <section style={{ background: '#F5EFE6', padding: '8rem 2.5rem' }}>
-        <div style={{ maxWidth: '1280px', margin: '0 auto' }}>
-          {/* Header */}
-          <div
-            style={{ display: 'grid', gap: '4rem', alignItems: 'end', marginBottom: '5rem' }}
-            className="grid-cols-1 md:grid-cols-2"
-          >
-            <div>
-              <div className="eyebrow" style={{ marginBottom: '1.5rem' }}>What We Offer</div>
-              <h2
-                style={{
-                  fontFamily: 'var(--font-display)',
-                  fontWeight: 300,
-                  fontSize: 'clamp(2.25rem, 5vw, 4rem)',
-                  lineHeight: 1.05,
-                  letterSpacing: '-0.02em',
-                }}
-              >
-                A full platform, from first{" "}
-                <em style={{ fontStyle: 'italic', color: '#B4543A' }}>RSVP to final dance.</em>
-              </h2>
-            </div>
-            <p style={{ color: '#6B5D50', fontSize: '1.2rem', maxWidth: '32rem', lineHeight: 1.7, fontFamily: 'var(--font-serif)' }}>
-              We handle every tool you need, whether you're just getting engaged or putting the finishing touches on your seating chart.
+              <img src={tool.img} alt={tool.alt} width={1440} height={900} loading="lazy" />
+            </button>
+            <p className="lp-caption">
+              <span>Shown with sample data.</span>
+              <Link className="lp-link" to={tool.href}>{tool.more}</Link>
             </p>
           </div>
-
-          {/* Cards */}
-          <div
-            style={{ display: 'grid', gap: '2rem' }}
-            className="grid-cols-1 md:grid-cols-3"
-          >
-            {services.map((s, i) => (
-              <div
-                key={i}
-                role="link"
-                tabIndex={0}
-                onClick={() => navigate(s.href)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' || e.key === ' ') navigate(s.href);
-                }}
-                style={{
-                  background: '#FAF6EF',
-                  padding: '3rem 2.5rem',
-                  border: '1px solid #EDE4D3',
-                  position: 'relative',
-                  transition: 'all 0.4s ease',
-                  cursor: 'pointer',
-                }}
-                onMouseEnter={e => {
-                  (e.currentTarget as HTMLElement).style.transform = 'translateY(-8px)';
-                  (e.currentTarget as HTMLElement).style.boxShadow = '0 30px 60px rgba(92, 31, 27, 0.12)';
-                  (e.currentTarget as HTMLElement).style.borderColor = '#B4543A';
-                }}
-                onMouseLeave={e => {
-                  (e.currentTarget as HTMLElement).style.transform = 'translateY(0)';
-                  (e.currentTarget as HTMLElement).style.boxShadow = 'none';
-                  (e.currentTarget as HTMLElement).style.borderColor = '#EDE4D3';
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: 'var(--font-label)',
-                    fontSize: '0.75rem',
-                    letterSpacing: '0.2em',
-                    color: '#B4543A',
-                    marginBottom: '1.5rem',
-                  }}
-                >
-                  {s.num} / {s.category}
-                </div>
-                <h3
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontWeight: 300,
-                    fontSize: '1.75rem',
-                    lineHeight: 1.2,
-                    marginBottom: '1rem',
-                    letterSpacing: '-0.02em',
-                  }}
-                >
-                  {s.title}
-                </h3>
-                <p style={{ color: '#6B5D50', fontSize: '1.05rem', lineHeight: 1.6, fontFamily: 'var(--font-serif)' }}>
-                  {s.desc}
-                </p>
-                <div
-                  style={{
-                    position: 'absolute',
-                    bottom: '2rem',
-                    right: '2.5rem',
-                    width: '2rem',
-                    height: '2rem',
-                    border: '1px solid #2A221E',
-                    borderRadius: '50%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: '0.9rem',
-                  }}
-                >
-                  →
-                </div>
-              </div>
-            ))}
-          </div>
         </div>
-      </section>
+      </div>
+      {/* Native dialog: Escape, focus trapping and focus return come built in. */}
+      <dialog
+        ref={zoomRef}
+        className="lp-zoom"
+        aria-label={tool.title}
+        onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}
+      >
+        <button type="button" className="lp-close" aria-label="Close" onClick={() => zoomRef.current?.close()}>×</button>
+        <img src={tool.img} alt={tool.alt} width={1440} height={900} loading="lazy" />
+      </dialog>
+    </section>
+  );
+}
 
-      {/* ══════════════════════════════
-          HOW IT WORKS
-      ══════════════════════════════ */}
-      <section style={{ background: '#2A221E', padding: '8rem 2.5rem' }}>
-        <div style={{ maxWidth: '1280px', margin: '0 auto' }}>
+export default function LandingPage() {
+  return (
+    <div className="lp">
+      {/* React hoists this into <head>, and only while this page is mounted. */}
+      <meta
+        name="description"
+        content="Design your wedding invitation, collect RSVPs, seat every guest and keep the budget in one place with MYBigDay."
+      />
 
-          {/* Header */}
-          <div style={{ textAlign: 'center', marginBottom: '5rem' }}>
-            <div
-              className="eyebrow"
-              style={{ color: '#A9895A', justifyContent: 'center', display: 'inline-flex', marginBottom: '1.5rem' }}
-            >
-              How It Works
-            </div>
-            <h2
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontWeight: 300,
-                fontSize: 'clamp(2.25rem, 5vw, 4rem)',
-                lineHeight: 1.05,
-                letterSpacing: '-0.02em',
-                color: '#FAF6EF',
-              }}
-            >
-              From first visit to{' '}
-              <em style={{ fontStyle: 'italic', color: '#B4543A' }}>perfect day.</em>
-            </h2>
-          </div>
-
-          {/* Steps */}
-          <div
-            style={{ display: 'grid' }}
-            className="grid-cols-1 md:grid-cols-4"
-          >
-            {howItWorksSteps.map((s, i) => (
-              <div
-                key={i}
-                style={{
-                  padding: '2.5rem 2rem',
-                  borderTop: '2px solid #B4543A',
-                  borderRight: i < howItWorksSteps.length - 1
-                    ? '1px solid rgba(250, 246, 239, 0.08)'
-                    : 'none',
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontStyle: 'italic',
-                    fontWeight: 300,
-                    fontSize: '3.5rem',
-                    color: '#B4543A',
-                    lineHeight: 1,
-                    marginBottom: '1.75rem',
-                  }}
-                >
-                  {s.num}
-                </div>
-                <h3
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontWeight: 300,
-                    fontSize: '1.35rem',
-                    color: '#FAF6EF',
-                    marginBottom: '1rem',
-                    letterSpacing: '-0.01em',
-                    lineHeight: 1.2,
-                  }}
-                >
-                  {s.title}
-                </h3>
-                <p
-                  style={{
-                    fontFamily: 'var(--font-serif)',
-                    fontSize: '1rem',
-                    lineHeight: 1.65,
-                    color: 'rgba(250, 246, 239, 0.6)',
-                  }}
-                >
-                  {s.desc}
-                </p>
-              </div>
-            ))}
-          </div>
-
-        </div>
-      </section>
-
-      {/* ══════════════════════════════
-          CTA
-      ══════════════════════════════ */}
-      <section style={{ background: '#F5EFE6', padding: '8rem 2.5rem', textAlign: 'center' }}>
-        <div style={{ maxWidth: '1280px', margin: '0 auto' }}>
-          <div className="eyebrow" style={{ justifyContent: 'center', display: 'inline-flex', marginBottom: '1.5rem' }}>
-            Next Steps
-          </div>
-          <h2
-            style={{
-              fontFamily: 'var(--font-display)',
-              fontWeight: 300,
-              fontSize: 'clamp(2.25rem, 5vw, 4rem)',
-              lineHeight: 1.05,
-              letterSpacing: '-0.02em',
-              maxWidth: '40rem',
-              margin: '0 auto 2rem',
-            }}
-          >
-            Plan. Invite. <em style={{ fontStyle: 'italic', color: '#B4543A' }}>Celebrate.</em>
-          </h2>
-          <p
-            style={{
-              color: '#6B5D50',
-              maxWidth: '32rem',
-              margin: '0 auto 2.5rem',
-              fontSize: '1.2rem',
-              lineHeight: 1.7,
-              fontFamily: 'var(--font-serif)',
-            }}
-          >
-            Streamline your wedding with real-time RSVP tracking, seating charts, and tools designed for the moments that matter most.
+      <div className="lp-wrap lp-hero">
+        <section className="lp-intro">
+          <div className="lp-eyebrow">Wedding planning for couples</div>
+          <h1>From the first<br />invite to the<br /><i>last dance.</i></h1>
+          <p>
+            Design your invitation, collect RSVPs and give every guest a seat. Keep the wedding budget in the same place.
           </p>
-          <div style={{ display: 'flex', justifyContent: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-            <button className="landing-btn" onClick={() => navigate("/login")}>
-              Start a New Event →
-            </button>
-            {isDemoEnabled && (
-              <a className="landing-btn landing-btn-outline" href="/demo">
-                See a live demo
-              </a>
-            )}
+          <div className="lp-row">
+            <PrimaryCta />
+            <a className="lp-link" href="#features">See the tools</a>
           </div>
-        </div>
+          {isDemoEnabled && (
+            <div className="lp-hint">
+              No account needed to explore. Ready to plan yours? <Link to="/login">Get started</Link>
+            </div>
+          )}
+        </section>
+        <InvitationPreview />
+      </div>
+
+      <ProductShowcase />
+
+      <section className="lp-wrap lp-journey" aria-labelledby="lp-journey-title">
+        <div className="lp-small">How it works</div>
+        <h2 id="lp-journey-title">From first visit to <i>wedding day.</i></h2>
+        <ol>
+          {steps.map((step, i) => (
+            <li key={step.title}>
+              <span className="lp-num" aria-hidden>{i + 1}</span>
+              <h3>{step.title}</h3>
+              <p>{step.desc}</p>
+            </li>
+          ))}
+        </ol>
       </section>
 
+      <section className="lp-wrap lp-faq" id="faq">
+        <div>
+          <div className="lp-small">Before you begin</div>
+          <h2>A few <i>questions.</i></h2>
+          <div className="lp-row">
+            <PrimaryCta />
+            {isDemoEnabled && <Link className="lp-pill lp-pill-outline" to="/login">Get started</Link>}
+          </div>
+        </div>
+        <div>
+          {faqs.map((faq, i) => (
+            <details key={faq.q} open={i === 0}>
+              <summary>{faq.q}</summary>
+              <p>{faq.a}</p>
+            </details>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
