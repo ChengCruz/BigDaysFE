@@ -56,6 +56,8 @@ test.describe('RSVP Designer: Default blocks', () => {
   });
 
   test('renders default headline block', async ({ page }) => {
+    // A new event opens on Templates.
+    await page.getByTestId('left-tab-blocks').click();
     await expect(page.locator('text=headline').first()).toBeVisible();
   });
 
@@ -87,6 +89,8 @@ test.describe('RSVP Designer: Add block menu', () => {
   });
 
   test('"Upload image" option is present', async ({ page }) => {
+    // A new event opens on Templates.
+    await page.getByTestId('left-tab-blocks').click();
     await expect(page.locator('text=Upload image')).toBeVisible();
   });
 
