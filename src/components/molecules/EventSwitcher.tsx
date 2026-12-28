@@ -172,28 +172,38 @@ export function EventSwitcher() {
         onClick={toggleOpen}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className={`group inline-flex items-center gap-2 rounded-xl px-3 py-1.5 transition border
+        className={`group inline-flex max-w-full items-center gap-2 rounded-xl px-2.5 sm:px-3 py-1.5 transition border
           ${mustChooseEvent
             ? "bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100 dark:bg-amber-500/10 dark:border-amber-400/30 dark:text-amber-300"
             : "bg-primary/5 border-primary/15 text-text hover:bg-primary/10 dark:bg-white/5 dark:border-white/10 dark:text-white dark:hover:bg-white/10"
           }`}
       >
-        <CalendarIcon className={`h-4 w-4 flex-shrink-0 ${mustChooseEvent ? "text-amber-500" : "text-primary"}`} />
+        <CalendarIcon className={`hidden sm:block h-4 w-4 flex-shrink-0 ${mustChooseEvent ? "text-amber-500" : "text-primary"}`} />
         <div className="text-left leading-tight min-w-0 max-w-[180px] md:max-w-[260px]">
           <p className="text-[10px] uppercase tracking-wide text-text/40 dark:text-white/40 font-medium">
-            {mustChooseEvent ? "Pick one" : "Active event"}
+            {mustChooseEvent ? (
+              "Pick one"
+            ) : sharesTitle && triggerSub ? (
+              // No room beside the title on a phone, so the date takes the caption.
+              <>
+                <span className="whitespace-nowrap sm:hidden">{triggerSub}</span>
+                <span className="hidden sm:inline">Active event</span>
+              </>
+            ) : (
+              "Active event"
+            )}
           </p>
           <p className="text-sm font-semibold truncate">{triggerLabel}</p>
         </div>
         {triggerSub && (
           <span
-            className={`${sharesTitle ? "inline" : onlyOneEvent ? "hidden sm:inline" : "hidden lg:inline"} text-[11px] text-text/50 dark:text-white/40 font-medium whitespace-nowrap`}
+            className={`${sharesTitle ? "hidden sm:inline" : onlyOneEvent ? "hidden sm:inline" : "hidden lg:inline"} text-[11px] text-text/50 dark:text-white/40 font-medium whitespace-nowrap`}
           >
             · {triggerSub}
           </span>
         )}
         <ChevronDownIcon
-          className={`h-4 w-4 text-text/40 dark:text-white/40 transition ${open ? "rotate-180" : ""} ${onlyOneEvent ? "opacity-50" : ""}`}
+          className={`h-4 w-4 flex-shrink-0 text-text/40 dark:text-white/40 transition ${open ? "rotate-180" : ""} ${onlyOneEvent ? "opacity-50" : ""}`}
         />
       </button>
 

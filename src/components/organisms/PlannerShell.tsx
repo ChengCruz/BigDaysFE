@@ -1,12 +1,8 @@
 // src/components/organisms/PlannerShell.tsx
 //
-// The planner-facing chrome: today's fourteen-item sidebar and navbar, moved
-// into a wrapper without behavioural change. This is the default for every role
-// except Member, so anyone running other people's events sees exactly what they
-// saw before couple mode existed.
-//
-// If you are changing markup here, you are changing what admins and vendors see.
-// Keep it identical to the pre-couple-mode AppLayout unless that is the intent.
+// The planner-facing chrome: every tool in a grouped sidebar, under the same
+// WorkspaceHeader the couple shell uses. This is the default for every role
+// except Member, and the only shell crew ever see.
 
 import React from "react";
 import type { ReactNode } from "react";
@@ -21,7 +17,7 @@ export function PlannerShell({ children }: { children: ReactNode }) {
       <Sidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="flex flex-col flex-1 min-w-0">
         <Navbar onMenuToggle={() => setSidebarOpen((o) => !o)} />
-        <main className="flex-1 p-6 overflow-auto">{children}</main>
+        <main className="flex-1 overflow-auto p-4 md:p-6">{children}</main>
       </div>
     </div>
   );
