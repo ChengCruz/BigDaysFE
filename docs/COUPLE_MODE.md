@@ -61,33 +61,29 @@ This mirrors the pattern already in `AppLayout` for Crew (role 6), one level up.
 |---|---|---|
 | 3 | Member | **couple** |
 | 1, 2, 4 | Super Admin, Admin, Vendor | planner |
-| 6 | Staff / Crew | n/a — `AppLayout` redirects to `/app/checkin` first |
+| 6 | Staff / Crew | **always planner**, whatever is saved. `AppLayout` also keeps them on `/app/checkin` |
 
 The user's choice is stored under `localStorage.uiMode` and **overrides the role
 default in both directions**. An admin can preview couple mode; a couple who wants
 bulk import can switch to planner. Role sets the default, not a ceiling.
 
-### Where the switch lives — both directions
+### Where the switch lives
 
-| From | Control |
-|---|---|
-| Couple → planner | Rail footer → **"Switch to planner view"** (`CoupleShell.tsx`); mirrored in the avatar menu on mobile only (`md:hidden`) |
-| Planner → couple | Sidebar footer → **"Switch to couple view"** (`Sidebar.tsx`) |
+Both shells render the same `WorkspaceHeader`, and the switch is the
+**Couple | Planner** control in it (`ViewSwitch.tsx`). It is in the same place in
+both views and at every width, so there is one thing to learn and no one-way trip.
+The older "Switch to simple view" / "Switch to advanced view" buttons are gone.
 
-Both live in the same place — the bottom of the side nav — so the switch is in one
-learnable location regardless of which mode you are in. The avatar-menu mirror exists
-only because mobile has no rail.
+- It changes the **view only**. The route, active event, palette and data stay as
+  they are, because one route table serves both shells.
+- **Colours are a separate choice.** Rose / Slate has its own button and its own
+  `localStorage.palette`. Neither one depends on the view or on the invitation
+  design.
+- Crew (role 6) and demo visitors do not get the switch. Crew are confined to
+  check-in, and the demo is seeded for couple mode only.
 
-The planner-side control is shown to every role except crew (6). It was once gated on
-`defaultMode === "couple" || override !== null`, which meant an admin who had never
-switched could not reach couple mode at all — no button, and nothing else in planner
-mode links there. Crew stay excluded because `AppLayout` confines them to check-in and
-the couple tabs would offer them the helper-management list.
-
-> Without the planner-side control the switch is **one-way**: `PlannerShell` renders
-> the existing `Sidebar`/`Navbar`, neither of which knows about UI mode, so the only
-> way back would be clearing `localStorage.uiMode` by hand. If you refactor either
-> shell, keep both directions reachable.
+> If you refactor either shell, keep `WorkspaceHeader` in both. It is the only way
+> to change view.
 
 ### The five sections
 
@@ -110,7 +106,7 @@ mobile):
 | Get help | `/app/contact` | Support. |
 | Your account | `/app/users` | **Not** "share access". `UsersPage` is the signed-in user's own profile and password, plus an admin-only user list. Labelled for what it actually is. |
 
-Plus the palette toggle, the planner-mode switch and sign out.
+Plus the palette toggle and sign out. The view switch is in the header.
 
 **14 sidebar links → 5 tabs + 2 footer links + 3 menu actions. Nothing dropped.**
 
@@ -137,9 +133,19 @@ just the mode: a crew member signing in on a browser that already has
 `uiMode=couple` in `localStorage` would otherwise be handed the helper-management
 list. Helpers don't manage helpers.
 
-This is a step toward the date-aware Big Day sketched in `_ui-mock` (prep list
-before → scanner on the day → summary after), where helpers are a prep-phase row.
-The rest of that is still not built.
+### Big Day follows the calendar
+
+`CoupleBigDayPage` has two views on the one `/app/checkin` route:
+
+| When | Opens on | Second tab |
+|---|---|---|
+| Before the day | **Get ready**: checklist, practise check-in, printable check-in sheet, floor plan | Check-in |
+| On the day | **Check-in**: the unchanged `CheckInPage` scanner | Get ready |
+| After the day | **Attendance**: the same `CheckInPage` | Get ready |
+
+A tap on a tab is kept in the URL (`?view=ready` or `?view=checkin`), so a refresh
+at the door stays on the scanner. The helpers row sits above both tabs. The demo
+always opens on check-in.
 
 > **Prefix matching.** `sectionForPath()` matches on path *prefix*, deliberately the
 > opposite of the planner sidebar's `end: true` NavLinks. A couple on
@@ -296,22 +302,29 @@ Out of scope for this branch.
 
 ## Home — one question, answered in party counts
 
-`CoupleHomePage` replaces `MemberDashboardPage` in couple mode via `HomeRoute`.
-Same route (`/app/dashboard`), same single endpoint (`useDashboardApi`), **no new
-query**. Planner mode still gets the six-panel dashboard.
+`CoupleHomePage` replaces `MemberDashboardPage` in couple mode via `HomeRoute`, on
+the same route (`/app/dashboard`). Top to bottom: the day itself with the wedding
+journey, **the one thing next**, the next few checklist tasks, the invitation and
+seating plan as doorways, and where things stand.
 
-The readiness ring is the one thing that needed a backend change — see
-"Readiness ring" below. Everything else on this page is read from the dashboard
-payload that already existed.
+| Part | Reads | If it fails |
+|---|---|---|
+| Hero, ladder, "At a glance", Lately | `useDashboardApi` | Only that section offers a retry |
+| Checklist and journey | `useChecklistApi`, falling back to `checklistStats` | "Reload tasks" |
+| Seating plan card, over-capacity rung | `useSeatingSummary` (tables + guests) | "Reload seating" |
+| Wedding invite card | the saved RSVP design | the card still links to the designer |
 
-Four panels instead of six: the day itself, **the one thing next**, how ready you
-are, and where
-things stand. The planner quick-actions grid is gone — six equal buttons is not
-an answer to "what do we do now?".
+These are the same cached queries the feature pages use, so nothing is fetched
+twice and a change made there shows here at once.
+
+**`src/utils/seatingSummary.ts` is the one place both homes get seat figures from.**
+It sums `pax` for seats and counts rows for parties. Do not work either out again in
+a page: that is how the two views would start to disagree.
 
 ### The next-action ladder
 
-First match wins. Everything below is read from the one dashboard payload:
+First match wins. Rung 5 is read from the live seating summary, the rest from the
+dashboard payload:
 
 | # | Condition | Says |
 |---|---|---|
@@ -319,16 +332,17 @@ First match wins. Everything below is read from the one dashboard payload:
 | 2 | event is today | "It's today" → check-in |
 | 3 | `totalRsvpsReceived === 0` | "Invite your first guests" |
 | 4 | `totalTables === 0` and parties exist | "Add your first table" |
-| 5 | `unassignedGuests > 0` | "N parties still need a seat" + seating meter |
-| 6 | `pendingCount > 0` | "N invites still waiting on a reply" |
-| 7 | `status === over_budget` | "You're over budget" |
-| 8 | — | "Everything's on track" |
+| 5 | a table holds more pax than its capacity | "*Table* is over capacity" → seating |
+| 6 | `unassignedGuests > 0` | "N parties still need a seat" + seating meter |
+| 7 | `pendingCount > 0` | "N invites still waiting on a reply" |
+| 8 | `status === over_budget` | "You're over budget" |
+| 9 | none of the above | "Everything's on track" |
 
 ### Counting: parties, exactly as the backend counts
 
 Every number in `tableStats` is a **row** count, and one Guest row is one party
-(see the Guest / RSVP model above). Home speaks in parties and derives no head
-count client-side:
+(see the Guest / RSVP model above). The ladder speaks in parties; the seating card
+speaks in seats, summed from `pax`:
 
 ```
 parties total = tableStats.assignedGuests + tableStats.unassignedGuests
@@ -343,7 +357,7 @@ seating meter = assignedGuests / parties total      → "35 of 40 parties seated
 > The parties/parties meter needs nothing from the backend and cannot drift.
 > `tests/couple-home.spec.ts` asserts the mixed pairing never renders.
 
-The **one** genuine head count on the page is `rsvpStats.totalGuestsConfirmed`,
+The **one** head count labelled "people" is `rsvpStats.totalGuestsConfirmed`,
 which the backend computes itself as `SUM(NoOfPax)` over confirmed RSVPs
 (`DashboardHandler.BuildRsvpStats`). That tile is labelled "People coming";
 nothing else on the page says people.
@@ -369,16 +383,19 @@ The two can disagree by one late in the evening: at 23:00 the night before an
 11am wedding, the ladder says 1 calendar day and the tiles say `0d 12h 0m`. Both
 are right for their job — don't "fix" this by collapsing them into one number.
 
-> `MemberDashboardPage` computes its own countdown inline from
-> `new Date(eventDate)` and **ignores `eventTime` entirely**, so planner mode
-> counts to midnight on the wedding day — roughly 11 hours early for a late-morning
-> ceremony. Left alone here to keep planner mode byte-identical; worth its own ticket.
+Any line that spells the countdown out (the planner overview, Big Day) uses
+`countdownLabel()`, which counts the same whole days as the hero, so switching view
+never changes the number.
 
 A 60-second tick drives both. Neither is memoised on `eventDate` — an earlier
 draft memoised `days` that way, which silently defeated the tick and meant a page
 left open overnight never rolled over.
 
 ### Readiness ring — the one backend change
+
+> The ring is now the **wedding journey** bar in the hero, counted from the live
+> checklist. `checklistStats` below is the fallback while that list loads or if it
+> fails, so the 60-second lag only shows then.
 
 `dashboard.checklistStats` → `{ totalItems, completedItems, remainingItems,
 percentComplete }`. New field on the existing summary response.
@@ -549,8 +566,7 @@ safe — but check any other consumer that was working around the null.
 
 1. Sign in as a Member (role 3) → couple mode loads by default.
 2. Any other role → planner mode, unchanged from today.
-3. To flip: avatar menu → "Switch to planner view". To reset, clear
-   `localStorage.uiMode`.
+3. To flip: **Couple | Planner** in the header. To reset, clear `localStorage.uiMode`.
 4. Resize below `md` to see the bottom tab bar replace the rail.
 
 ---
@@ -559,18 +575,14 @@ safe — but check any other consumer that was working around the null.
 
 Scoped out on purpose:
 
-- **Big Day** is a helpers row above `CheckInPage`, and is **not date-aware**
-  (prep list → scanner → summary). The other two prep rows in the mock — "send
-  everyone their pass" and "print the seating chart" — are not built.
+- **Big Day** has no "send everyone their pass" row and no written summary after the
+  day; it shows attendance on the check-in screen instead.
 - **Crew** has no couple treatment; `CrewPage` renders as-is, now reached from the
   Big Day tab rather than the rail footer.
 - **Floor plan** is unchanged — couple mode links to the existing page.
 - **Onboarding / first-run** screen for a couple with no event yet.
-- **`ChecklistPage` itself** is unchanged — only Home's ring is new, and it links
-  straight to the existing planner page.
-- **Ring chips.** The mock showed chips under the ring ("Venue booked", "Seating").
-  Not built: `ChecklistStatsDto` carries counts only, so there are no item titles
-  to render. Would need `List<string> NextItems` added to the DTO.
+- **`ChecklistPage` itself** is unchanged. Home and Big Day tick the same items and
+  link to it for adding and editing.
 - **Help / tours.** `HelpBubble` is planner-only — see below.
 
 ### Help and tours are planner-only
@@ -622,5 +634,5 @@ sits `md:`-only. Covered by `tests/couple-home.spec.ts`.
    points at planner view. Acceptable, or should deleting a party be allowed inline?
 3. **Sub-events.** Couple mode has no "Events" tab; switching happens in the header
    `EventSwitcher`. Fine at 1–3 celebrations, weak at ten — which is the planner case.
-4. **Should Member ever see planner mode by accident?** Currently yes, via the account
-   menu. That is deliberate but worth confirming.
+4. **Should Member ever see planner mode by accident?** Currently yes, via the
+   header switch. That is deliberate but worth confirming.
