@@ -1,9 +1,12 @@
 // src/components/pages/Dashboard/CoupleHomePage.tsx
 //
-// Couple-mode Home. Same single endpoint as MemberDashboardPage
-// (GET /Dashboard/summary via useDashboardApi): no new endpoint, no extra
-// query, no backend change. What changes is that the page answers one question
-// ("what do we do next?") instead of laying out six equal panels.
+// Couple-mode Home: the couple's own day, the one thing to do next, then the
+// invitation and seating plan as doorways into the real features.
+//
+// Progress and replies come from GET /Dashboard/summary, as on the planner
+// overview. The checklist, seating and invitation cards read the same cached
+// queries as their own pages, so each loads, fails and retries on its own and
+// a change made there shows here without waiting for the summary's 60s cache.
 //
 // ── Counting rules: party, exactly as the backend counts ──────────────────
 // Every number in `tableStats` is a ROW count, and one Guest row is one RSVP
@@ -32,12 +35,11 @@
 // nothing from the backend.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import {
   ArrowRightIcon,
   CalendarIcon,
   CheckCircleIcon,
-  ClipboardCheckIcon,
   ClockIcon,
   CurrencyDollarIcon,
   ExclamationIcon,
@@ -54,10 +56,15 @@ import { StatsCard } from "../../atoms/StatsCard";
 import { Button } from "../../atoms/Button";
 import { BrandWordmark } from "../../atoms/BrandWordmark";
 import { NoEventsState } from "../../molecules/NoEventsState";
+import { ChecklistPanel, ProgressBar, checklistProgress } from "../../molecules/ChecklistPanel";
+import { InvitationCard, SeatingCard } from "./ProjectCards";
 
 import { useEventContext } from "../../../context/EventContext";
 import { useDashboardApi } from "../../../api/hooks/useDashboardApi";
 import { useRsvpDesign } from "../../../api/hooks/useRsvpDesignApi";
+import { useChecklistApi } from "../../../api/hooks/useChecklistApi";
+import { useSeatingSummary } from "../../../api/hooks/useSeatingSummary";
+import { isDemoActive } from "../../../demo";
 import type { DashboardSummary } from "../../../types/dashboard";
 import { trackEvent } from "../../../utils/analytics";
 import {
@@ -89,36 +96,6 @@ function formatRelativeTime(timestamp: string): string {
 }
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-
-/**
- * The readiness ring. Percent comes from the backend already rounded to 1dp and
- * already guarded against a zero-item checklist (DashboardHandler.BuildChecklistStats),
- * so this only has to draw it.
- */
-function ReadinessRing({ percent, label }: { percent: number; label: string }) {
-  const RADIUS = 26;
-  const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
-  const filled = (Math.max(0, Math.min(100, percent)) / 100) * CIRCUMFERENCE;
-
-  return (
-    <span className="relative grid h-16 w-16 flex-shrink-0 place-items-center">
-      <svg viewBox="0 0 64 64" className="h-16 w-16 -rotate-90" aria-hidden="true">
-        <circle cx="32" cy="32" r={RADIUS} fill="none" strokeWidth="6" className="stroke-primary/12" />
-        <circle
-          cx="32"
-          cy="32"
-          r={RADIUS}
-          fill="none"
-          strokeWidth="6"
-          strokeLinecap="round"
-          strokeDasharray={`${filled} ${CIRCUMFERENCE - filled}`}
-          className="stroke-sect-home transition-[stroke-dasharray] duration-500"
-        />
-      </svg>
-      <span className="absolute text-[13px] font-bold text-text">{label}</span>
-    </span>
-  );
-}
 
 /** The single next action, plus the optional progress meter that belongs to it. */
 interface NextAction {
@@ -155,17 +132,17 @@ const toneClasses: Record<NextAction["tone"], { card: string; chip: string; cta:
   primary: {
     card: "border border-primary/15 bg-white text-text shadow-sm",
     chip: "bg-primary/12 text-primary",
-    cta: "border-primary/30 text-primary hover:border-primary hover:bg-primary/8",
+    cta: "border-button bg-button text-white hover:brightness-110",
   },
   amber: {
     card: "border border-amber-500/25 bg-amber-50 text-text shadow-sm",
     chip: "bg-amber-500/15 text-amber-600",
-    cta: "border-amber-500/40 text-amber-700 hover:border-amber-500 hover:bg-amber-500/10",
+    cta: "border-amber-700 bg-amber-700 text-white hover:brightness-110",
   },
   calm: {
     card: "border border-primary/10 bg-accent/40 text-text",
     chip: "bg-sect-home/15 text-sect-home",
-    cta: "border-primary/25 text-text hover:border-primary/50 hover:bg-white",
+    cta: "border-button/30 bg-white text-button hover:border-button",
   },
 };
 
@@ -184,24 +161,16 @@ function SectionRetry({ message, onRetry }: { message: ReactNode; onRetry: () =>
   );
 }
 
-/** Everything below the hero. Needs a loaded dashboard, so it only renders then. */
-function HomeBody({
-  dashboard,
-  next,
-  navigate,
-}: {
-  dashboard: DashboardSummary;
-  next: NextAction | null;
-  navigate: (to: string) => void;
-}) {
-  const { rsvpStats: r, tableStats: t, checklistStats: c } = dashboard;
-  const replied = r.comingCount + r.notComingCount;
+const sectionHeading = "font-display text-xl text-text sm:text-2xl";
+
+/** The designer always opens in its own tab; everything else stays in the app. */
+const DESIGNER_PATH = "/app/rsvps/designer";
+
+/** The one thing to do next. */
+function NextActionCard({ next, navigate }: { next: NextAction; navigate: (to: string) => void }) {
   const [copied, setCopied] = useState(false);
 
   return (
-    <>
-      {/* ─── The one thing next ───────────────────────────────────────────── */}
-      {next && (
         <div className={`flex items-start gap-3 rounded-2xl px-4 py-4 ${toneClasses[next.tone].card}`}>
           <span
             className={`grid h-10 w-10 flex-shrink-0 place-items-center rounded-xl ${toneClasses[next.tone].chip}`}
@@ -231,9 +200,11 @@ function HomeBody({
                     type="button"
                     onClick={() => {
                       trackEvent("couple_next_action_click", { step: next.key });
-                      navigate(next.cta!.to!);
+                      if (next.cta!.to === DESIGNER_PATH)
+                        window.open(DESIGNER_PATH, "_blank", "noopener,noreferrer");
+                      else navigate(next.cta!.to!);
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${toneClasses[next.tone].cta}`}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-4 py-2.5 text-[13px] font-semibold transition ${toneClasses[next.tone].cta}`}
                   >
                     {next.cta.label}
                     <ArrowRightIcon className="h-3.5 w-3.5" />
@@ -247,7 +218,7 @@ function HomeBody({
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={() => trackEvent("couple_next_action_click", { step: next.key })}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${toneClasses[next.tone].cta}`}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-4 py-2.5 text-[13px] font-semibold transition ${toneClasses[next.tone].cta}`}
                   >
                     {next.cta.label}
                     <ArrowRightIcon className="h-3.5 w-3.5" />
@@ -291,70 +262,63 @@ function HomeBody({
             )}
           </div>
         </div>
-      )}
+  );
+}
 
-      {/* ─── How ready you are ────────────────────────────────────────────── */}
-      {/* totalItems === 0 is the normal state for an event whose checklist was
-          never seeded (POST /Checklist/Seed is manual, nothing seeds on event
-          creation), so it gets an invitation rather than a demoralising 0%. */}
-      <button
-        type="button"
-        onClick={() => navigate("/app/checklist")}
-        className="flex w-full items-center gap-4 rounded-2xl border border-primary/10 bg-white px-4 py-4 text-left transition-colors hover:border-primary/30"
-      >
-        {c.totalItems > 0 ? (
-          <>
-            <ReadinessRing percent={c.percentComplete} label={`${c.completedItems}/${c.totalItems}`} />
-            <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-bold text-text">
-                {c.completedItems}/{c.totalItems} tasks done
-              </span>
-              <span className="block text-[13px] text-text/60">
-                {c.remainingItems === 0
-                  ? "Everything on your checklist is done 🤍"
-                  : `${c.remainingItems} ${plural(c.remainingItems, "thing", "things")} left before the big day.`}
-              </span>
-            </span>
-          </>
-        ) : (
-          <>
-            <span className="grid h-16 w-16 flex-shrink-0 place-items-center rounded-2xl bg-sect-home/12">
-              <ClipboardCheckIcon className="h-7 w-7 text-sect-home" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[15px] font-bold text-text">Start your checklist</span>
-              <span className="block text-[13px] text-text/60">
-                Keep track of everything you need to do before the big day.
-              </span>
-            </span>
-          </>
-        )}
-        <ArrowRightIcon className="h-4 w-4 flex-shrink-0 text-text/35" />
-      </button>
+/** Replies, people, seating and budget, each a link into its section. */
+function Glance({ dashboard }: { dashboard: DashboardSummary }) {
+  const { rsvpStats: r, tableStats: t, budgetStats: b } = dashboard;
+  const link =
+    "rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-button/50 focus-visible:ring-offset-2";
 
-      {/* ─── Where things stand ───────────────────────────────────────────── */}
-      {/* Replies and parties are row counts; "people coming" is the backend's
-          own SUM(NoOfPax). Labelled separately on purpose; see
-          docs/COUPLE_MODE.md, open question 1. */}
-      <div className="grid grid-cols-3 gap-3">
+  // Replies and parties are row counts; "people coming" is the backend's own
+  // SUM(NoOfPax). Labelled separately on purpose (docs/COUPLE_MODE.md, open
+  // question 1). `unassignedGuests` is a guest-row count, hence "parties".
+  return (
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <Link to="/app/guests" className={link}>
         <StatsCard
           label="Replied"
-          value={`${replied}/${r.totalRsvpsReceived}`}
+          value={`${r.comingCount + r.notComingCount}/${r.totalRsvpsReceived}`}
+          hint={`${r.notComingCount} can’t make it`}
           variant="primary"
           size="sm"
         />
-        <StatsCard label="People coming" value={r.totalGuestsConfirmed} variant="success" size="sm" />
-        {/* `unassignedGuests` is a guest-row count in the backend, so this is a
-            party count, same label and units as the guests page. */}
+      </Link>
+      <Link to="/app/guests" className={link}>
+        <StatsCard
+          label="People coming"
+          value={r.totalGuestsConfirmed}
+          hint={`from ${r.comingCount} ${plural(r.comingCount, "reply", "replies")}`}
+          variant="success"
+          size="sm"
+        />
+      </Link>
+      <Link to="/app/tables/v3" className={link}>
         <StatsCard
           label="No table yet"
           value={t.unassignedGuests}
+          hint={plural(t.unassignedGuests, "party", "parties")}
           variant={t.unassignedGuests > 0 ? "warning" : "success"}
           size="sm"
         />
-      </div>
+      </Link>
+      <Link to="/app/budget" className={link}>
+        <StatsCard
+          label="Budget"
+          value={b.totalBudget > 0 ? `${b.spentPercentage}%` : "Not set"}
+          hint={b.totalBudget > 0 ? "spent so far" : "Set one up"}
+          variant={b.status === "over_budget" ? "warning" : "accent"}
+          size="sm"
+        />
+      </Link>
+    </div>
+  );
+}
 
-      {/* ─── Lately ───────────────────────────────────────────────────────── */}
+/** The last few things that happened, from the dashboard summary. */
+function Lately({ dashboard }: { dashboard: DashboardSummary }) {
+  return (
       <div className="overflow-hidden rounded-2xl border border-primary/10 bg-white">
         <div className="border-b border-primary/10 px-4 py-3">
           <h2 className="font-display text-lg text-text">Lately</h2>
@@ -391,7 +355,6 @@ function HomeBody({
           </div>
         )}
       </div>
-    </>
   );
 }
 
@@ -440,12 +403,21 @@ export default function CoupleHomePage() {
   const almostMsg = useMemo(() => randomMsg(ALMOST_THERE_MSGS), []);
   const farMsg = useMemo(() => randomMsg(FAR_MSGS), []);
 
-  // The invitation design only matters while nobody has replied and the day is
-  // still ahead, so it is only asked for then (no request on the day itself, or
-  // once replies exist).
+  const { data: checklistItems } = useChecklistApi(eventId);
+  const journey = checklistProgress(
+    Array.isArray(checklistItems) ? checklistItems : undefined,
+    dashboard?.checklistStats
+  );
+  const { summary: seating } = useSeatingSummary(eventId);
+  const overTables = seating?.overCapacity;
+
+  // The invitation card always shows the design's status, but the next-action
+  // card only acts on it while nobody has replied and the day is still ahead.
+  // The demo has no saved design to ask for.
+  const demo = isDemoActive();
   const needsDesign =
     !!dashboard && dashboard.rsvpStats.totalRsvpsReceived === 0 && (days === null || days > 0);
-  const designQuery = useRsvpDesign(needsDesign && eventId ? eventId : "");
+  const designQuery = useRsvpDesign(eventId && !demo ? eventId : "");
   const designState: DesignState = !needsDesign
     ? "unknown"
     : designQuery.isError
@@ -574,6 +546,23 @@ export default function CoupleHomePage() {
         cta: { label: "Add a table", to: "/app/tables/v3" },
       };
 
+    if (overTables && overTables.length > 0) {
+      // Never blocked, only pointed out: over-capacity is allowed everywhere.
+      const [first] = overTables;
+      return {
+        key: "over_capacity",
+        tone: "amber",
+        Icon: ExclamationIcon,
+        title:
+          overTables.length === 1
+            ? `${first.name} is over capacity`
+            : `${overTables.length} tables are over capacity`,
+        body: `${first.name} needs ${first.taken} seats and has ${first.capacity}. Move a party, or add seats if there is room.`,
+        cta: { label: "Review seating", to: "/app/tables/v3" },
+        meter: parties > 0 ? seatingMeter : undefined,
+      };
+    }
+
     if (t.unassignedGuests > 0)
       return {
         key: "seat_parties",
@@ -613,7 +602,7 @@ export default function CoupleHomePage() {
       body: "Replies are in, everyone has a seat and the money is under control. Enjoy the wait.",
       meter: parties > 0 ? seatingMeter : undefined,
     };
-  }, [dashboard, days, designState, guestLink, designQuery.isError, designRetry]);
+  }, [dashboard, days, designState, guestLink, designQuery.isError, designRetry, overTables]);
 
   // ─── Is the next-action card actually earning its place? ───────────────────
   //
@@ -658,84 +647,122 @@ export default function CoupleHomePage() {
   const e = hero!;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="mx-auto flex max-w-[1440px] flex-col gap-5">
       {/* ─── The day itself ───────────────────────────────────────────────── */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-primary via-button to-secondary p-6 text-white shadow-xl shadow-primary/25 sm:p-8">
-        <div className="absolute top-0 right-0 h-64 w-64 -translate-y-32 translate-x-32 rounded-full bg-white/10" />
-        <div className="absolute bottom-0 left-1/2 h-48 w-48 translate-y-24 rounded-full bg-white/5" />
-
-        <div className="relative flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 flex-1">
-            <h1 className="font-display text-2xl font-semibold sm:text-3xl">{e.eventName}</h1>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-white/80">
-              {e.eventDate && (
-                <span className="flex items-center gap-1.5">
-                  <CalendarIcon className="h-4 w-4 flex-shrink-0" />
-                  {formatEventDate(e.eventDate)}
-                </span>
-              )}
-              {e.eventTime && (
-                <span className="flex items-center gap-1.5">
-                  <ClockIcon className="h-4 w-4 flex-shrink-0" />
-                  {formatEventTime(e.eventDate, e.eventTime)}
-                </span>
-              )}
-              {e.eventLocation && (
-                <span className="flex items-center gap-1.5">
-                  <LocationMarkerIcon className="h-4 w-4 flex-shrink-0" />
-                  <span className="truncate">{e.eventLocation}</span>
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex-shrink-0 text-center">
-            {days === null ? (
-              <p className="text-[15px] font-medium text-white/90">Set a date to start the countdown</p>
-            ) : days > 0 && countdown ? (
-              <>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      ["Days", countdown.days],
-                      ["Hours", countdown.hours],
-                      ["Minutes", countdown.minutes],
-                    ] as const
-                  ).map(([label, value]) => (
-                    <div
-                      key={label}
-                      className="rounded-2xl bg-white/15 px-3 py-3 backdrop-blur-sm sm:px-4"
-                    >
-                      <p className="text-3xl font-bold leading-none sm:text-4xl">{value}</p>
-                      <p className="mt-1 text-[10.5px] font-medium uppercase tracking-wider text-white/70">
-                        {label}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-                <p className="mt-2.5 text-[13px] font-medium text-white/90">
-                  {countdown.days < ALMOST_THERE_DAYS ? almostMsg : farMsg}
-                </p>
-              </>
-            ) : days === 0 ? (
-              <p className="text-2xl font-bold">Today is the day 💍</p>
-            ) : (
-              <p className="text-[15px] font-medium text-white/90">
-                {Math.abs(days)} {plural(Math.abs(days), "day", "days")} ago 🤍
-              </p>
+      <div className="workspace-hero flex items-center gap-4 rounded-3xl border border-primary/15 p-5 text-text sm:p-8">
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-button">Our celebration</p>
+          <h1 className="mt-1.5 break-words font-display text-[26px] leading-tight sm:text-4xl xl:text-5xl">
+            {e.eventName}
+          </h1>
+          <div className="mt-3 flex flex-col gap-1.5 text-[13px] sm:text-sm">
+            {e.eventDate && (
+              <span className="flex items-center gap-2">
+                <CalendarIcon className="h-4 w-4 flex-shrink-0 text-button" />
+                {formatEventDate(e.eventDate)}
+              </span>
+            )}
+            {e.eventTime && (
+              <span className="flex items-center gap-2">
+                <ClockIcon className="h-4 w-4 flex-shrink-0 text-button" />
+                {formatEventTime(e.eventDate, e.eventTime)}
+              </span>
+            )}
+            {e.eventLocation && (
+              <span className="flex min-w-0 items-start gap-2">
+                <LocationMarkerIcon className="mt-0.5 h-4 w-4 flex-shrink-0 text-button" />
+                <span className="min-w-0 break-words">{e.eventLocation}</span>
+              </span>
             )}
           </div>
+          {days !== null && days > 0 && countdown && (
+            <p className="mt-3 text-[13px] text-text/75">
+              {countdown.days < ALMOST_THERE_DAYS ? almostMsg : farMsg}
+            </p>
+          )}
+        </div>
+
+        <div className="max-w-[40%] flex-shrink-0 text-center">
+          {days === null ? (
+            <Link to="/app/events" className="text-sm font-semibold text-button hover:underline">
+              Set a date to start the countdown
+            </Link>
+          ) : days > 0 && countdown ? (
+            <>
+              <div className="mx-auto grid h-24 w-24 place-content-center rounded-full border border-white bg-white/70 sm:h-32 sm:w-32">
+                <p className="font-display text-4xl leading-none text-button sm:text-5xl">{countdown.days}</p>
+                <p className="mt-1 text-[10.5px] font-bold uppercase tracking-wider text-text/75">Days</p>
+              </div>
+              <p className="mt-2 flex flex-wrap justify-center gap-x-1.5 text-[11.5px] text-text/75">
+                <span className="font-bold tabular-nums">{countdown.hours}</span>
+                <span>Hours</span>
+                <span className="font-bold tabular-nums">{countdown.minutes}</span>
+                <span>Minutes</span>
+              </p>
+            </>
+          ) : days === 0 ? (
+            <p className="font-display text-xl text-button sm:text-2xl">Today is the day 💍</p>
+          ) : (
+            <p className="text-sm font-semibold text-text/75">
+              {Math.abs(days)} {plural(Math.abs(days), "day", "days")} ago 🤍
+            </p>
+          )}
         </div>
       </div>
 
-      {dashboard ? (
-        <HomeBody dashboard={dashboard} next={next} navigate={navigate} />
-      ) : (
-        <SectionRetry
-          message="We couldn’t load your progress, seating or replies."
-          onRetry={() => void refetchDashboard()}
-        />
+      {/* ─── How far along ────────────────────────────────────────────────── */}
+      {journey && journey.total > 0 && (
+        <Link
+          to="/app/checklist"
+          className="flex items-center gap-3 rounded-lg px-1 py-1 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-button/50"
+        >
+          <span className="flex-shrink-0 font-bold text-text">Wedding journey</span>
+          <ProgressBar {...journey} label="Wedding journey" />
+          <span className="flex-shrink-0 font-semibold text-button">
+            {journey.done}/{journey.total} tasks done
+          </span>
+        </Link>
       )}
+
+      {/* ─── Next step beside the projects; first in reading order so it also
+             comes first on a phone. ─────────────────────────────────────────── */}
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.9fr)_minmax(270px,1fr)]">
+        <div className="flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-start-1">
+          {next && (
+            <>
+              <h2 className={sectionHeading}>Up next</h2>
+              <NextActionCard next={next} navigate={navigate} />
+            </>
+          )}
+          <ChecklistPanel eventId={eventId} stats={dashboard?.checklistStats} limit={4} />
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-4 lg:col-start-1 lg:row-start-1">
+          <h2 className={sectionHeading}>Your designs</h2>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4">
+            <InvitationCard
+              title={e.eventName}
+              date={e.eventDate}
+              design={designQuery.data}
+              failed={designQuery.isError}
+            />
+            <SeatingCard eventId={eventId} />
+          </div>
+
+          <h2 className={`${sectionHeading} mt-2`}>At a glance</h2>
+          {dashboard ? (
+            <>
+              <Glance dashboard={dashboard} />
+              <Lately dashboard={dashboard} />
+            </>
+          ) : (
+            <SectionRetry
+              message="We couldn’t load your progress and replies."
+              onRetry={() => void refetchDashboard()}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }
