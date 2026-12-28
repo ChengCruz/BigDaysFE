@@ -397,7 +397,15 @@ function useUndoRedo(state: DesignState, dispatch: React.Dispatch<DesignAction>)
   // Reads the latest committed state, not the render closure: an edit that lands
   // after an await (an image picked while something else changed) must record
   // what the editor looks like NOW, or Undo would roll back the newer work.
-  const pushSnapshot = useCallback(() => {
+  // `mergeKey` folds a burst of the same edit (dragging a slider or a colour) into
+  // one step; without it every call is its own step.
+  const burstRef = useRef<{ key: string; at: number } | null>(null);
+  const pushSnapshot = useCallback((mergeKey?: string) => {
+    const now = Date.now();
+    const burst = burstRef.current;
+    const sameBurst = !!mergeKey && burst?.key === mergeKey && now - burst.at < 800;
+    burstRef.current = mergeKey ? { key: mergeKey, at: now } : null;
+    if (sameBurst) return;
     historyRef.current = [...historyRef.current.slice(-29), currentRef.current];
     futureRef.current = [];
   }, []);
@@ -405,6 +413,7 @@ function useUndoRedo(state: DesignState, dispatch: React.Dispatch<DesignAction>)
   const undo = useCallback(() => {
     const prev = historyRef.current.pop();
     if (!prev) return;
+    burstRef.current = null;
     futureRef.current = [currentRef.current, ...futureRef.current];
     dispatch({ type: "RESTORE", payload: prev });
   }, [dispatch]);
@@ -412,6 +421,7 @@ function useUndoRedo(state: DesignState, dispatch: React.Dispatch<DesignAction>)
   const redo = useCallback(() => {
     const next = futureRef.current.shift();
     if (!next) return;
+    burstRef.current = null;
     historyRef.current = [...historyRef.current, currentRef.current];
     dispatch({ type: "RESTORE", payload: next });
   }, [dispatch]);
@@ -1966,6 +1976,15 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     });
   };
 
+  // Page-wide settings, undoable like any block edit. White text needs some
+  // darkening behind it, so a picture never starts on a fully clear overlay.
+  const changePage = (patch: Partial<DesignState>) => {
+    pushSnapshot(`page:${Object.keys(patch).join()}`);
+    const now = stateRef.current;
+    const toPicture = !!patch.globalBackgroundType && patch.globalBackgroundType !== "color" && now.globalBackgroundType === "color";
+    dispatch({ type: "SET_GLOBAL", payload: { ...patch, ...(toPicture && now.globalOverlay === 0 ? { globalOverlay: 0.35 } : {}) } });
+  };
+
   // ── Image operations ──────────────────────────────────────────────────────
   const toImageAsset = async (file: File) => {
     const id = uid();
@@ -2000,7 +2019,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     const blobUrl = await saveImageToCache(id, prepared, eventId ?? "");
     // The replaced remote file is never deleted: the published version may use it.
     bgCacheIdByUrlRef.current.set(blobUrl, id);
-    dispatch({ type: "SET_GLOBAL", payload: { globalBackgroundAsset: blobUrl } });
+    changePage({ globalBackgroundAsset: blobUrl, globalBackgroundType: isVideo ? "video" : "image" });
   };
 
 
@@ -2029,10 +2048,13 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     });
   };
 
-  const setActiveBackgroundForBlock = (blockId: string, imageId: string) =>
+  const setActiveBackgroundForBlock = (blockId: string, imageId: string) => {
+    pushSnapshot();
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? ({ ...b, background: { ...(b.background ?? { images: [] }), activeImageId: imageId } } as RsvpBlock) : b) });
+  };
 
-  const removeBackgroundImageFromBlock = (blockId: string, imageId: string) =>
+  const removeBackgroundImageFromBlock = (blockId: string, imageId: string) => {
+    pushSnapshot();
     dispatch({
       type: "UPDATE_BLOCKS",
       fn: (cur) => cur.map((b) => {
@@ -2041,9 +2063,12 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         return { ...b, background: { images: remaining, activeImageId: b.background?.activeImageId === imageId ? remaining[0]?.id : b.background?.activeImageId, overlay: b.background?.overlay ?? 0.4 } } as RsvpBlock;
       }),
     });
+  };
 
-  const setOverlayForBlock = (blockId: string, overlay: number) =>
+  const setOverlayForBlock = (blockId: string, overlay: number) => {
+    pushSnapshot(`overlay:${blockId}`);
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? ({ ...b, background: { ...(b.background ?? { images: [] }), overlay } } as RsvpBlock) : b) });
+  };
 
   const setSectionImageForBlock = async (blockId: string, file: File) => {
     const err = validateImageFile(file);
@@ -2058,8 +2083,10 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? { ...b, sectionImage: asset } : b) });
   };
 
-  const clearSectionImage = (blockId: string) =>
+  const clearSectionImage = (blockId: string) => {
+    pushSnapshot();
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? { ...b, sectionImage: null } : b) });
+  };
 
   const replaceImageForBlock = async (blockId: string, file: File) => {
     const err = validateImageFile(file);
@@ -2633,7 +2660,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
             return (
               <button
                 key={key}
-                onClick={() => dispatch({ type: "SET_GLOBAL", payload: { contentWidth: key } })}
+                onClick={() => changePage({ contentWidth: key })}
                 disabled={!editorReady}
                 aria-pressed={active}
                 title={`${opt.device}: ${opt.px}px · ${opt.hint}`}
@@ -3068,7 +3095,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
                 hasBackgroundAsset={!!globalBackgroundAsset}
                 previewBackdropColor={previewBackdropColor}
                 previewBackdropImage={previewBackdropImage}
-                onChange={(patch) => dispatch({ type: "SET_GLOBAL", payload: patch as Partial<DesignState> })}
+                onChange={(patch) => changePage(patch as Partial<DesignState>)}
                 onUploadBackground={handleBackgroundUpload}
               />
             </div>
