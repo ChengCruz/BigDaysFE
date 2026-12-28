@@ -17,7 +17,8 @@ export function PlannerShell({ children }: { children: ReactNode }) {
       <Sidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="flex flex-col flex-1 min-w-0">
         <Navbar onMenuToggle={() => setSidebarOpen((o) => !o)} />
-        <main className="flex-1 overflow-auto p-4 md:p-6">{children}</main>
+        {/* Extra room at the bottom on phones, so the last row scrolls clear of the help bubble. */}
+        <main className="flex-1 overflow-auto p-4 pb-24 md:p-6">{children}</main>
       </div>
     </div>
   );
