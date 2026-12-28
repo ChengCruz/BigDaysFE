@@ -162,20 +162,31 @@ function TableCapacity({
 
 interface Issue {
   label: string;
-  count: number;
+  /** Undefined while its data is loading or failed: unknown, never zero. */
+  count: number | undefined;
   to: string;
   urgent?: boolean;
 }
 
-function NeedsAttention({ issues, loading }: { issues: Issue[]; loading: boolean }) {
-  const open = issues.filter((i) => i.count > 0);
+/** One request behind the list that failed, named as the reader would say it. */
+interface FailedCheck {
+  what: string;
+  retry: () => void;
+}
+
+/** Says "nothing needs you" only once every count is known and is zero. */
+function NeedsAttention({ issues, failed }: { issues: Issue[]; failed: FailedCheck[] }) {
+  const open = issues.filter((i) => i.count !== undefined && i.count > 0);
+  const unknown = issues.some((i) => i.count === undefined);
   return (
     <section aria-labelledby="needs-attention" className={`${panel} p-4`}>
       <h2 id="needs-attention" className={panelTitle}>Needs attention</h2>
       {open.length === 0 ? (
-        <p className="py-6 text-sm text-text/70">
-          {loading ? "Checking…" : "Nothing needs you right now."}
-        </p>
+        failed.length === 0 && (
+          <p className="py-6 text-sm text-text/70">
+            {unknown ? "Checking…" : "Nothing needs you right now."}
+          </p>
+        )
       ) : (
         <ul className="mt-2 divide-y divide-primary/10">
           {open.map((i) => (
@@ -197,6 +208,18 @@ function NeedsAttention({ issues, loading }: { issues: Issue[]; loading: boolean
             </li>
           ))}
         </ul>
+      )}
+      {failed.length > 0 && (
+        <div role="status" className="mt-2 flex flex-wrap items-center gap-3 py-2 text-sm text-text/75">
+          <span>We couldn’t check: {failed.map((f) => f.what).join(", ")}.</span>
+          <Button
+            variant="secondary"
+            className="!px-3 !py-1.5 !text-xs"
+            onClick={() => failed.forEach((f) => f.retry())}
+          >
+            Check again
+          </Button>
+        </div>
       )}
     </section>
   );
@@ -367,7 +390,8 @@ export default function MemberDashboardPage() {
   const budget = budgetQuery.data;
   const txQuery = useTransactionsApi(budget?.walletGuid ?? "", eventId ?? "");
   const qrQuery = useQrListApi(eventId ?? "");
-  const { data: checklistItems } = useChecklistApi(eventId);
+  const checklistQuery = useChecklistApi(eventId);
+  const checklistItems = checklistQuery.data;
 
   // Keeps the "days to go" label right on a page left open overnight.
   const [, setTick] = useState(0);
@@ -423,13 +447,27 @@ export default function MemberDashboardPage() {
   const b = dashboard?.budgetStats;
 
   const issues: Issue[] = [
-    { label: "Tables over capacity", count: s?.overCapacity.length ?? 0, to: "/app/tables/v3", urgent: true },
-    { label: "Overdue payments", count: overdue, to: "/app/budget", urgent: true },
-    { label: "Unassigned parties", count: s?.unseatedParties ?? 0, to: "/app/guests" },
-    { label: "Invites awaiting a reply", count: r?.pendingCount ?? 0, to: "/app/rsvps" },
-    { label: "Pending payments", count: unpaid.length - overdue, to: "/app/budget" },
-    { label: "Open checklist tasks", count: tasks ? tasks.total - tasks.done : 0, to: "/app/checklist" },
+    { label: "Tables over capacity", count: s?.overCapacity.length, to: "/app/tables/v3", urgent: true },
+    { label: "Overdue payments", count: moneyReady ? overdue : undefined, to: "/app/budget", urgent: true },
+    { label: "Unassigned parties", count: s?.unseatedParties, to: "/app/guests" },
+    { label: "Invites awaiting a reply", count: r?.pendingCount, to: "/app/rsvps" },
+    { label: "Pending payments", count: moneyReady ? unpaid.length - overdue : undefined, to: "/app/budget" },
+    { label: "Open checklist tasks", count: tasks ? tasks.total - tasks.done : undefined, to: "/app/checklist" },
   ];
+  const failedChecks: FailedCheck[] = [];
+  if (seating.isError) failedChecks.push({ what: "seating", retry: seating.refetch });
+  if (moneyFailed)
+    failedChecks.push({
+      what: "payments",
+      retry: () => {
+        if (budgetQuery.isError) void budgetQuery.refetch();
+        if (txQuery.isError) void txQuery.refetch();
+      },
+    });
+  if (!dashboard) failedChecks.push({ what: "invite replies", retry: () => void refetch() });
+  // The summary carries checklist totals too, so this is unknown only if both failed.
+  if (!tasks && checklistQuery.isError)
+    failedChecks.push({ what: "checklist", retry: () => void checklistQuery.refetch() });
 
   return (
     <div className="mx-auto max-w-[1440px] space-y-5">
@@ -562,7 +600,7 @@ export default function MemberDashboardPage() {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(270px,1fr)]">
         <TableCapacity summary={s} isError={seating.isError} onRetry={seating.refetch} />
-        <NeedsAttention issues={issues} loading={(!s && !seating.isError) || (!moneyReady && !moneyFailed)} />
+        <NeedsAttention issues={issues} failed={failedChecks} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(270px,1fr)]">
