@@ -11,7 +11,7 @@
 //   - Better empty states & onboarding
 // Reuses same types, API hooks, and mappers as V1/V2.
 
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import toast from "react-hot-toast";
 import { useLocation, useNavigate } from "react-router";
 import { useEventContext } from "../../../context/EventContext";
@@ -1674,7 +1674,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   // the editor underneath must not hear its keys or take its clicks.
   const modalOpen = showPreview || showSharePanel || !!conflict || !!leaveAttempt || !!questionExit || suspended;
   const shortcutsOffRef = useRef(true);
-  useEffect(() => { shortcutsOffRef.current = modalOpen || !editorReady; });
+  // Layout effect: off in the same commit that shows the modal, with no gap a key could slip through.
+  useLayoutEffect(() => { shortcutsOffRef.current = modalOpen || !editorReady; });
 
   // Focus goes back to whatever opened the modal once the last one closes.
   const rememberFocus = () => {
