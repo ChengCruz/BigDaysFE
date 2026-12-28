@@ -200,6 +200,39 @@ test.describe('Planner overview', () => {
     await expect(page.getByRole('heading', { level: 1, name: MOCK_EVENT.eventName })).toBeVisible();
     await expect(kpi(page, 'Seats assigned (pax)')).toContainText('6 / 9');
   });
+
+  // Everything that does load is clear, so a failure read as zero would show
+  // the all-clear.
+  for (const [what, pattern] of [
+    ['seating', /\/TableArrangement\/Summary/i],
+    ['payments', /\/Wallet\//i],
+    ['invite replies', /\/Dashboard\/Summary\//i],
+  ] as const) {
+    test(`a failed ${what} request is never reported as nothing to do`, async ({ page }) => {
+      const state = await seed(page, 'planner');
+      state.guests = [{ guestId: 'g2', name: 'Priya', pax: 1, tableId: T2, eventGuid: MOCK_EVENT_GUID }];
+      state.tasks = [task('t2', 'Venue deposit', true)];
+      let fail = true;
+      await page.route('**/__mock_api__/**', (route) => {
+        const url = route.request().url();
+        if (fail && pattern.test(url)) return route.fulfill({ status: 500, json: { isSuccess: false } });
+        if (/\/Wallet\//i.test(url)) return route.fulfill({ status: 200, json: { isSuccess: true, data: [] } });
+        if (/\/Dashboard\/Summary\//i.test(url))
+          return route.fulfill({
+            status: 200,
+            json: { isSuccess: true, data: { ...MOCK_DASHBOARD, rsvpStats: { ...MOCK_DASHBOARD.rsvpStats, pendingCount: 0 } } },
+          });
+        return route.fallback();
+      });
+      await page.reload();
+      const attention = page.getByRole('region', { name: 'Needs attention' });
+      await expect(attention.getByText(`We couldn’t check: ${what}.`)).toBeVisible({ timeout: 20000 });
+      await expect(attention.getByText('Nothing needs you right now.')).toHaveCount(0);
+      fail = false;
+      await attention.getByRole('button', { name: 'Check again' }).click();
+      await expect(attention.getByText('Nothing needs you right now.')).toBeVisible();
+    });
+  }
 });
 
 test.describe('Big Day follows the calendar', () => {
