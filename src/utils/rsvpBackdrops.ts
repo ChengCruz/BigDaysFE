@@ -6,8 +6,9 @@
 // and rsvpDesignMapper need it, and the mapper must not import a component.
 //
 // `label` is the persistence key: the backend theme DTO only stores
-// `previewBackdropLabel`, so labels must stay stable. Asset paths are free to
-// change (they did: the originals were 1920x1080 PNGs averaging 2.4MB each).
+// `previewBackdropLabel`, so labels must stay stable. Asset paths must
+// too since Studio templates: a picture template saves its `value` as the page
+// background (utils/rsvpTemplates), so keep serving a file that has been released.
 
 /**
  * Gutter colour behind the invitation card when no backdrop image is chosen.
