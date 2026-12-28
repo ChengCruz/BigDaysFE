@@ -11,9 +11,10 @@
 //   - Better empty states & onboarding
 // Reuses same types, API hooks, and mappers as V1/V2.
 
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import toast from "react-hot-toast";
 import { useLocation, useNavigate } from "react-router";
+import { PencilSimple } from "@phosphor-icons/react";
 import { useEventContext } from "../../../context/EventContext";
 import { formatEventTime } from "../../../utils/eventUtils";
 import type { Event } from "../../../api/hooks/useEventsApi";
@@ -53,7 +54,12 @@ import { UnsavedDialog } from "./designer/UnsavedDialog";
 import { DESIGNER_PATH } from "./RsvpDesignRouting";
 import { useUnsavedGuard } from "./designer/useUnsavedGuard";
 import { QuestionsTab } from "./designer/QuestionsTab";
-import { useIsNarrow } from "./designer/useIsNarrow";
+import { useIsNarrow, useMediaQuery } from "./designer/useIsNarrow";
+import { TemplatesPanel } from "./designer/TemplatesPanel";
+import { PhotosPanel, type PhotoInDesign } from "./designer/PhotosPanel";
+import { STUDIO_TOOLS, toolLabel, type StudioTool } from "./designer/studioTools";
+import { STUDIO_SECTIONS, sectionOf, sectionTarget, type StudioSection } from "./designer/studioSections";
+import { RSVP_TEMPLATES, applyTemplateLook, isTemplateActive, keepsOwnBackground, templateArtThumb, type RsvpTemplate } from "../../../utils/rsvpTemplates";
 import { resolveVisibleQuestions } from "../../../utils/rsvpForm";
 import { designHasBlocks } from "../../../utils/rsvpDesignMapper";
 import { describeDesignStatus, buildGuestUrl } from "./designer/designStatus";
@@ -200,9 +206,8 @@ const initialState: DesignState = {
   isDesignLoaded: false,
   confirmedNoDesign: false,
   previewBackdropColor: DEFAULT_BACKDROP_COLOR,
-  // Default for a brand-new design only -- once the couple saves (even after
-  // picking "None", which also persists as ""), the LOAD_DESIGN effect below
-  // only overwrites this from a truthy saved value, so their own choice sticks.
+  // Default for a brand-new design only: loading a saved design always replaces
+  // it, so a saved "None" stays none (see applyServerDesign).
   previewBackdropImage: BACKDROP_OPTIONS.find((o) => o.label === "Ocean Horizon")?.value ?? "",
 };
 
@@ -226,6 +231,8 @@ type DesignAction =
   | { type: "REORDER_BLOCKS"; payload: { sourceId: string; targetId: string } }
   | { type: "SELECT"; payload: string | null }
   | { type: "SET_GLOBAL"; payload: Partial<DesignState> }
+  /** Puts a template's look on the CURRENT design; content is left alone (see utils/rsvpTemplates). */
+  | { type: "APPLY_TEMPLATE"; template: RsvpTemplate }
   | { type: "SET_VERSION"; payload: number }
   | { type: "RESTORE"; payload: DesignState };
 
@@ -370,6 +377,9 @@ function designReducer(state: DesignState, action: DesignAction): DesignState {
     case "SET_GLOBAL":
       return { ...state, ...action.payload };
 
+    case "APPLY_TEMPLATE":
+      return { ...state, ...applyTemplateLook(state, action.template) };
+
     case "SET_VERSION":
       return { ...state, version: action.payload };
 
@@ -398,7 +408,15 @@ function useUndoRedo(state: DesignState, dispatch: React.Dispatch<DesignAction>)
   // Reads the latest committed state, not the render closure: an edit that lands
   // after an await (an image picked while something else changed) must record
   // what the editor looks like NOW, or Undo would roll back the newer work.
-  const pushSnapshot = useCallback(() => {
+  // `mergeKey` folds a burst of the same edit (dragging a slider or a colour) into
+  // one step; without it every call is its own step.
+  const burstRef = useRef<{ key: string; at: number } | null>(null);
+  const pushSnapshot = useCallback((mergeKey?: string) => {
+    const now = Date.now();
+    const burst = burstRef.current;
+    const sameBurst = !!mergeKey && burst?.key === mergeKey && now - burst.at < 800;
+    burstRef.current = mergeKey ? { key: mergeKey, at: now } : null;
+    if (sameBurst) return;
     historyRef.current = [...historyRef.current.slice(-29), currentRef.current];
     futureRef.current = [];
   }, []);
@@ -406,6 +424,7 @@ function useUndoRedo(state: DesignState, dispatch: React.Dispatch<DesignAction>)
   const undo = useCallback(() => {
     const prev = historyRef.current.pop();
     if (!prev) return;
+    burstRef.current = null;
     futureRef.current = [currentRef.current, ...futureRef.current];
     dispatch({ type: "RESTORE", payload: prev });
   }, [dispatch]);
@@ -413,6 +432,7 @@ function useUndoRedo(state: DesignState, dispatch: React.Dispatch<DesignAction>)
   const redo = useCallback(() => {
     const next = futureRef.current.shift();
     if (!next) return;
+    burstRef.current = null;
     historyRef.current = [...historyRef.current, currentRef.current];
     dispatch({ type: "RESTORE", payload: next });
   }, [dispatch]);
@@ -910,6 +930,40 @@ function renderSectionContent(
 
 // ─── Canvas block wrapper (V4, with drop zone + duplicate) ─────────────────
 
+/** A section's own picture as CSS, drawn the way the guest page draws it. */
+function sectionPhoto(block: RsvpBlock): React.CSSProperties | null {
+  const img = block.background?.images?.find((i) => i.id === block.background?.activeImageId) ?? block.background?.images?.[0] ?? block.sectionImage;
+  const overlay = block.background?.overlay ?? 0.4;
+  return img?.src
+    ? { backgroundImage: `linear-gradient(rgba(15,23,42,${overlay}),rgba(15,23,42,${overlay})), url(${img.src})`, backgroundSize: "cover", backgroundPosition: "center" }
+    : null;
+}
+
+// Left out of thumbnails: a live timer and a map frame per tile are not worth their cost.
+const NO_THUMB = new Set<RsvpBlock["type"]>(["countdown", "map"]);
+const THUMB_SCALE = 0.27;
+
+/** The top of the host's own invitation in a template's look, scaled down. */
+function TemplateThumb({ look, template, event }: { look: DesignState; template: RsvpTemplate; event?: Event }) {
+  const isLight = look.globalBackgroundType === "color" && isLightColor(look.globalBackgroundColor);
+  const showsPicture = look.globalBackgroundType === "image" && !!look.globalBackgroundAsset;
+  return (
+    <div className="absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url(${templateArtThumb(template)})` }}>
+      <div className="absolute left-1/2 top-4 overflow-hidden rounded-[2rem] shadow-2xl"
+        style={{ width: 393, height: 700, transform: `translateX(-50%) scale(${THUMB_SCALE})`, transformOrigin: "top center", backgroundColor: look.globalBackgroundColor, fontFamily: look.globalFontFamily || "Georgia, 'Times New Roman', serif" }}>
+        {showsPicture && <div className="absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url(${look.globalBackgroundAsset})` }} />}
+        <div className="absolute inset-0" style={{ background: `rgba(15,23,42,${look.globalOverlay})` }} />
+        <div className="relative">
+          {look.blocks.filter((b) => !NO_THUMB.has(b.type)).slice(0, 5).map((b) => {
+            const photo = sectionPhoto(b);
+            return <div key={b.id} style={photo ?? undefined}>{renderSectionContent(b, look.accentColor, photo ? false : isLight, event)}</div>;
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function V4CanvasBlock({
   block, isSelected, accentColor, globalIsLight, event, questions, askedQuestions, isFirstGuestDetailsBlock, isDuplicateFormField, isFirst, isLast, duplicateDisabled,
   onSelect, onMoveUp, onMoveDown, onRemove, onDuplicate, onDropAbove,
@@ -923,15 +977,14 @@ function V4CanvasBlock({
 }) {
   const [dropHighlight, setDropHighlight] = useState(false);
 
-  const sectionImg = block.background?.images?.find((img) => img.id === block.background?.activeImageId) ?? block.background?.images?.[0] ?? block.sectionImage;
-  const overlay = block.background?.overlay ?? 0.4;
-  const isLight = sectionImg ? false : globalIsLight;
+  const photo = sectionPhoto(block);
+  const isLight = photo ? false : globalIsLight;
 
   return (
       <div
         className="relative group cursor-pointer"
         data-block-id={block.id}
-        style={sectionImg?.src ? { backgroundImage: `linear-gradient(rgba(15,23,42,${overlay}),rgba(15,23,42,${overlay})), url(${sectionImg.src})`, backgroundSize: "cover", backgroundPosition: "center" } : {}}
+        style={photo ?? {}}
         onClick={onSelect}
         draggable
         onDragStart={(e) => e.dataTransfer.setData("text/plain", block.id)}
@@ -988,10 +1041,10 @@ function V4CanvasBlock({
 function BlockItem({ icon, label, desc, onAdd }: { icon: string; label: string; desc: string; onAdd: () => void }) {
   return (
     <button type="button" onClick={onAdd}
-      className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-left border border-transparent hover:bg-[#fff5f7] hover:border-rose-100 group transition-all mb-0.5">
-      <div className="w-7 h-7 rounded-md bg-gray-100 flex items-center justify-center text-sm shrink-0 group-hover:bg-[#fce4e9] transition">{icon}</div>
+      className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-left border border-transparent hover:bg-primary/5 hover:border-primary/20 group transition-all mb-0.5">
+      <div className="w-7 h-7 rounded-md bg-gray-100 flex items-center justify-center text-sm shrink-0 group-hover:bg-primary/10 transition">{icon}</div>
       <div className="min-w-0">
-        <p className="text-[13px] font-medium text-gray-600 group-hover:text-[#c0415a] leading-tight truncate">{label}</p>
+        <p className="text-[13px] font-medium text-gray-600 group-hover:text-primary leading-tight truncate">{label}</p>
         <p className="text-[10px] text-gray-400 truncate">{desc}</p>
       </div>
       <span aria-hidden="true" className="ml-auto text-gray-300 group-hover:text-rose-300 text-xs shrink-0">+</span>
@@ -1019,7 +1072,7 @@ function LayerRow({
         {ALL_BLOCKS.find((b) => b.type === block.type)?.icon ?? block.type[0].toUpperCase()}
       </div>
       <div className="flex-1 min-w-0">
-        <p className={`text-[12px] font-semibold truncate leading-tight ${isSelected ? "text-[#c0415a]" : "text-gray-600"}`}>
+        <p className={`text-[12px] font-semibold truncate leading-tight ${isSelected ? "text-primary" : "text-gray-600"}`}>
           {BLOCK_LABEL[block.type] ?? block.type}
         </p>
         <p className="text-[10px] text-gray-400">#{index + 1}</p>
@@ -1267,10 +1320,15 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   const isDirty = isDesignLoaded && savedSig !== null && savedSig !== designSig;
 
   // ── V4 UI state ───────────────────────────────────────────────────────────
-  const [leftTab, setLeftTab]       = useState<"blocks" | "layers" | "questions">("blocks");
+  const [leftTab, setLeftTab]       = useState<StudioTool>("blocks");
   const [rightTab, setRightTab]     = useState<"block" | "page">("block");
   const [zoom, setZoom]             = useState(100);
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  // A template shown on the canvas but not accepted. Never part of the design: it
+  // is not saved, not undoable and does not make the draft read as unsaved.
+  const [trial, setTrial]           = useState<RsvpTemplate | null>(null);
+  // Tablets and small laptops: the tool panel floats over the canvas, so it starts closed.
+  const isCompact = useMediaQuery("(max-width: 1099px)");
+  const [leftCollapsed, setLeftCollapsed] = useState(isCompact);
   const [blockSearch, setBlockSearch]     = useState("");
   const [contentOpen, setContentOpen]     = useState(true);
   const [fromEventOpen, setFromEventOpen] = useState(true);
@@ -1302,7 +1360,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   const [questionExit, setQuestionExit]   = useState<null | { run: () => void }>(null);
   const [drawerOpen, setDrawerOpen]       = useState(false);
   // Narrow screens show ONE sheet at a time: Questions (drawerOpen) or one of these.
-  const [narrowPanel, setNarrowPanel]     = useState<null | "blocks" | "layers" | "properties">(null);
+  const [narrowPanel, setNarrowPanel]     = useState<null | Exclude<StudioTool, "questions"> | "properties">(null);
   const drawerTriggerRef = useRef<HTMLElement | null>(null);
   // Crossing the phone/desktop breakpoint swaps the Questions drawer for the left
   // tab (or back). The unsaved question lives in questionDraftStore, so it comes
@@ -1564,9 +1622,9 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     // The mapper resolves previewBackdropLabel (the only field the backend keeps)
     // back into image + color, so both arrive already populated here.
     if (design.previewBackdropColor) patch.previewBackdropColor = design.previewBackdropColor;
-    if (design.previewBackdropImage && !isBlob(design.previewBackdropImage)) {
-      patch.previewBackdropImage = design.previewBackdropImage;
-    }
+    // Always set: "None" and older designs without a backdrop load as "", or they
+    // would pick up the new-design default here and save it back.
+    patch.previewBackdropImage = design.previewBackdropImage && !isBlob(design.previewBackdropImage) ? design.previewBackdropImage : "";
     dispatch({ type: "LOAD_DESIGN", payload: reset ? { ...initialState, ...patch } : patch });
 
     // Keep the stored token as the BE sent it (it is saved back unchanged), but
@@ -1646,6 +1704,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         }),
       });
       dispatch({ type: "LOAD_DESIGN", payload: { confirmedNoDesign: savedDesign === null } });
+      // Nothing designed yet: start from the look. An existing draft opens on Blocks as before.
+      if (savedDesign === null) setLeftTab("templates");
     } else {
       dispatch({ type: "LOAD_DESIGN", payload: { confirmedNoDesign: savedDesign === null } });
     }
@@ -1674,7 +1734,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   // the editor underneath must not hear its keys or take its clicks.
   const modalOpen = showPreview || showSharePanel || !!conflict || !!leaveAttempt || !!questionExit || suspended;
   const shortcutsOffRef = useRef(true);
-  useEffect(() => { shortcutsOffRef.current = modalOpen || !editorReady; });
+  // Layout effect: off in the same commit that shows the modal, with no gap a key could slip through.
+  useLayoutEffect(() => { shortcutsOffRef.current = modalOpen || !editorReady; });
 
   // Focus goes back to whatever opened the modal once the last one closes.
   const rememberFocus = () => {
@@ -1724,7 +1785,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         e.preventDefault(); pushSnapshot(); dispatch({ type: "REMOVE_BLOCK", payload: selectedId }); return;
       }
 
-      // Escape = Deselect
+      // Escape = drop the template being tried, else deselect
+      if (e.key === "Escape" && trial) { setTrial(null); return; }
       if (e.key === "Escape") { dispatch({ type: "SELECT", payload: null }); return; }
 
       // Ctrl+S = Save
@@ -1732,7 +1794,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [selectedId, undo, redo, pushSnapshot, blocks]);
+  }, [selectedId, undo, redo, pushSnapshot, blocks, trial]);
 
   // Close share panel on outside click
   useEffect(() => {
@@ -1742,18 +1804,22 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     return () => { clearTimeout(timer); document.removeEventListener("click", close); };
   }, [showSharePanel]);
 
+  // Wherever the tool panel covers the canvas (phone sheet, floating panel), close
+  // it and bring the block into view.
+  const showOnCanvas = (blockId: string) => {
+    if (!isNarrow && !isCompact) return;
+    if (isNarrow) { setNarrowPanel(null); focusBack(); }
+    else setLeftCollapsed(true);
+    setPendingScroll(`[data-block-id="${blockId}"]`);
+  };
+
   // ── Block operations (wrapped to push undo snapshots) ─────────────────────
   const addBlock = (type: RsvpBlock["type"]) => {
     pushSnapshot();
     const created = createDefaultBlock(type);
     dispatch({ type: "ADD_BLOCK", payload: created });
     setRightTab("block");
-    // Narrow: the sheet covers the canvas, so close it and show the new block.
-    if (isNarrow) {
-      setNarrowPanel(null);
-      focusBack();
-      setPendingScroll(`[data-block-id="${created.id}"]`);
-    }
+    showOnCanvas(created.id);
   };
 
   const addRsvpFormPreset = () => {
@@ -1772,11 +1838,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     const c: RsvpBlock = { id: uid(), type: "cta", label: "Submit RSVP", href: "#", align: "center", background: { images: [], overlay: 0.4 } };
     dispatch({ type: "ADD_BLOCKS", payload: [g, c] });
     setRightTab("block");
-    if (isNarrow) {
-      setNarrowPanel(null);
-      focusBack();
-      setPendingScroll(`[data-block-id="${g.id}"]`);
-    }
+    showOnCanvas(g.id);
   };
 
   // ── Questions tab / drawer ────────────────────────────────────────────────
@@ -1806,11 +1868,17 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     if (questionDirty) setQuestionExit({ run });
     else run();
   };
-  const requestLeftTab = (tab: "blocks" | "layers" | "questions") => {
+  const requestLeftTab = (tab: StudioTool) => {
     if (tab === "questions") { openQuestions(); return; }
     if (isNarrow) { openNarrowPanel(tab); return; }
-    if (leftTab === "questions") guardQuestionExit(() => setLeftTab(tab));
-    else setLeftTab(tab);
+    const go = () => {
+      setLeftCollapsed(false);
+      setLeftTab(tab);
+      // Styles shows the page settings on the left, so the right side goes back to the block.
+      if (tab === "styles") setRightTab("block");
+    };
+    if (leftTab === "questions") guardQuestionExit(go);
+    else go();
   };
   const focusBack = () => {
     const back = drawerTriggerRef.current;
@@ -1823,7 +1891,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   const requestCloseDrawer = () => guardQuestionExit(closeDrawerNow);
   // Narrow: open one sheet (Blocks / Layers / Properties). Tapping the open one's
   // button closes it; opening another replaces it, so two sheets never stack.
-  const openNarrowPanel = (panel: "blocks" | "layers" | "properties", trigger?: HTMLElement | null) => {
+  const openNarrowPanel = (panel: Exclude<StudioTool, "questions"> | "properties", trigger?: HTMLElement | null) => {
     if (narrowPanel === panel && !drawerOpen) { closeNarrowPanel(); return; }
     const go = () => {
       if (!drawerOpen && !narrowPanel) drawerTriggerRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -1838,6 +1906,61 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     focusBack();
   };
   const closeActiveSheet = () => { if (drawerOpen) requestCloseDrawer(); else closeNarrowPanel(); };
+
+  // Cover / Details / RSVP: moves around the canvas. Selecting and scrolling are not
+  // design edits, so this never touches the draft or the undo history.
+  const goToSection = (section: StudioSection) => {
+    const id = sectionTarget(blocks, section);
+    if (!id) {
+      // Questions carries the "Add RSVP section" repair; the others start from Blocks.
+      if (section === "rsvp") { openQuestions(); return; }
+      requestLeftTab("blocks");
+      toast(`There is no ${section} section yet. Add a block to start one.`, { id: "no-section" });
+      return;
+    }
+    dispatch({ type: "SELECT", payload: id });
+    setRightTab("block");
+    if (isCompact && !isNarrow) setLeftCollapsed(true);
+    const canvas = canvasRef.current;
+    const el = canvas?.querySelector(`[data-block-id="${id}"]`);
+    if (!canvas || !el) return;
+    const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const top = section === "cover" && blocks[0]?.id === id ? 0
+      : canvas.scrollTop + el.getBoundingClientRect().top - canvas.getBoundingClientRect().top - 40;
+    canvas.scrollTo({ top, behavior: calm ? "auto" : "smooth" });
+  };
+
+  // ── Templates ─────────────────────────────────────────────────────────────
+  // Trying one only changes what the canvas and the guest preview show. The design
+  // changes in one undoable step when the host accepts it.
+  const tryTemplate = (t: RsvpTemplate) => {
+    setTrial(isTemplateActive(state, t) ? null : t);
+    if (isNarrow) closeNarrowPanel();
+    else if (isCompact) setLeftCollapsed(true);
+    canvasRef.current?.scrollTo({ top: 0 });
+  };
+  const endTrial = () => {
+    const id = trial?.id;
+    setTrial(null);
+    // The banner's buttons are about to go; hand the focus back to the picker.
+    window.setTimeout(() => {
+      const tile = leftPanelRef.current?.querySelector<HTMLElement>(`[data-template-id="${id}"]`);
+      (tile?.offsetParent && !isNarrow ? tile : drawerTriggerRef.current)?.focus();
+    }, 0);
+  };
+  const acceptTemplate = () => {
+    if (!trial) return;
+    pushSnapshot();
+    dispatch({ type: "APPLY_TEMPLATE", template: trial });
+    toast.success(`${trial.name} is on your draft. Undo brings the old look back.`);
+    endTrial();
+  };
+  /** Saving sends the design, not the template being tried, so ask for a choice first. */
+  const trialPending = (): boolean => {
+    if (!trial) return false;
+    toast(`You are still trying ${trial.name}. Use it or cancel it, then save.`, { id: "template-trial" });
+    return true;
+  };
 
   // The design has no blocks at all: put the starter blocks back, as a normal
   // undoable edit. Nothing is saved until the host saves.
@@ -1966,6 +2089,16 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     });
   };
 
+  // Page-wide settings, undoable like any block edit. White text needs some
+  // darkening behind it, so a picture never starts on a fully clear overlay.
+  const changePage = (patch: Partial<DesignState>) => {
+    setTrial(null);
+    pushSnapshot(`page:${Object.keys(patch).join()}`);
+    const now = stateRef.current;
+    const toPicture = !!patch.globalBackgroundType && patch.globalBackgroundType !== "color" && now.globalBackgroundType === "color";
+    dispatch({ type: "SET_GLOBAL", payload: { ...patch, ...(toPicture && now.globalOverlay === 0 ? { globalOverlay: 0.35 } : {}) } });
+  };
+
   // ── Image operations ──────────────────────────────────────────────────────
   const toImageAsset = async (file: File) => {
     const id = uid();
@@ -2000,7 +2133,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     const blobUrl = await saveImageToCache(id, prepared, eventId ?? "");
     // The replaced remote file is never deleted: the published version may use it.
     bgCacheIdByUrlRef.current.set(blobUrl, id);
-    dispatch({ type: "SET_GLOBAL", payload: { globalBackgroundAsset: blobUrl } });
+    changePage({ globalBackgroundAsset: blobUrl, globalBackgroundType: isVideo ? "video" : "image" });
   };
 
 
@@ -2010,6 +2143,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     const block: RsvpBlock = { id: uid(), type: "image", images: gallery, activeImageId: gallery[0]?.id, caption: "Add a caption or blessing", height: "medium", background: { images: [], overlay: 0.4 } };
     pushSnapshot();
     dispatch({ type: "ADD_BLOCK", payload: block });
+    setRightTab("block");
+    showOnCanvas(block.id);
   };
 
   const addBackgroundImagesToBlock = async (blockId: string, files: FileList) => {
@@ -2029,10 +2164,13 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     });
   };
 
-  const setActiveBackgroundForBlock = (blockId: string, imageId: string) =>
+  const setActiveBackgroundForBlock = (blockId: string, imageId: string) => {
+    pushSnapshot();
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? ({ ...b, background: { ...(b.background ?? { images: [] }), activeImageId: imageId } } as RsvpBlock) : b) });
+  };
 
-  const removeBackgroundImageFromBlock = (blockId: string, imageId: string) =>
+  const removeBackgroundImageFromBlock = (blockId: string, imageId: string) => {
+    pushSnapshot();
     dispatch({
       type: "UPDATE_BLOCKS",
       fn: (cur) => cur.map((b) => {
@@ -2041,9 +2179,12 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         return { ...b, background: { images: remaining, activeImageId: b.background?.activeImageId === imageId ? remaining[0]?.id : b.background?.activeImageId, overlay: b.background?.overlay ?? 0.4 } } as RsvpBlock;
       }),
     });
+  };
 
-  const setOverlayForBlock = (blockId: string, overlay: number) =>
+  const setOverlayForBlock = (blockId: string, overlay: number) => {
+    pushSnapshot(`overlay:${blockId}`);
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? ({ ...b, background: { ...(b.background ?? { images: [] }), overlay } } as RsvpBlock) : b) });
+  };
 
   const setSectionImageForBlock = async (blockId: string, file: File) => {
     const err = validateImageFile(file);
@@ -2058,8 +2199,10 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? { ...b, sectionImage: asset } : b) });
   };
 
-  const clearSectionImage = (blockId: string) =>
+  const clearSectionImage = (blockId: string) => {
+    pushSnapshot();
     dispatch({ type: "UPDATE_BLOCKS", fn: (cur) => cur.map((b) => b.id === blockId ? { ...b, sectionImage: null } : b) });
+  };
 
   const replaceImageForBlock = async (blockId: string, file: File) => {
     const err = validateImageFile(file);
@@ -2270,7 +2413,11 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     }
   };
 
-  useEffect(() => { handleSaveRef.current = () => handleSave(); });
+  // What the Save and Publish controls call. (Save-then-leave and save-then-switch use
+  // handleSave directly: there the host has already chosen what happens.)
+  const requestSave = async (): Promise<number | null> => (trialPending() ? null : handleSave());
+  const requestPublish = () => { if (!trialPending()) void handleSaveAndPublish(); };
+  useEffect(() => { handleSaveRef.current = requestSave; });
 
   // Let the page wrapper ask this editor about unsaved edits and to save them
   // before an event switch.
@@ -2469,21 +2616,24 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   if (eventsLoading) return <PageLoader message="Loading..." />;
   if (!eventId) return <NoEventsState title="No Event for RSVP Design" message="Create your first event to start customising your RSVP page." />;
 
+  // What the canvas shows: the design, or the design in the template being tried.
+  const view: DesignState = trial ? { ...state, ...applyTemplateLook(state, trial) } : state;
   // The CURRENT editor state, exactly as the guest form would receive it.
   const previewDesign: RsvpDesign = {
     // Local (blob) pictures stay: the preview shows what the host sees. Only the
     // save strips them, and it refuses to save one it cannot upload.
-    blocks,
-    globalBackgroundType, globalBackgroundAsset, globalBackgroundColor, globalOverlay, accentColor,
+    blocks: view.blocks,
+    globalBackgroundType: view.globalBackgroundType, globalBackgroundAsset: view.globalBackgroundAsset,
+    globalBackgroundColor: view.globalBackgroundColor, globalOverlay: view.globalOverlay, accentColor: view.accentColor,
     globalMusicUrl: globalMusicUrl || undefined,
-    submitButtonColor: submitButtonColor || undefined,
-    submitButtonTextColor: submitButtonTextColor || undefined,
+    submitButtonColor: view.submitButtonColor || undefined,
+    submitButtonTextColor: view.submitButtonTextColor || undefined,
     submitButtonLabel: submitButtonLabel || undefined,
-    globalFontFamily: globalFontFamily || undefined,
+    globalFontFamily: view.globalFontFamily || undefined,
     layoutStyle: "flush",
     contentWidth, blockMarginX, blockMarginY,
-    previewBackdropColor: previewBackdropColor || undefined,
-    previewBackdropImage: previewBackdropImage || undefined,
+    previewBackdropColor: view.previewBackdropColor || undefined,
+    previewBackdropImage: view.previewBackdropImage || undefined,
     flowPreset: "serene",
   };
   const closePreview = () => {
@@ -2515,8 +2665,14 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     : status.tone === "dirty" ? "bg-amber-50 text-amber-700 border-amber-200"
     : "bg-gray-100 text-gray-500 border-gray-200";
 
-  const frameBg: React.CSSProperties = globalBackgroundType === "color" ? { background: globalBackgroundColor } : { background: "linear-gradient(to bottom, #0f172a, #020617)" };
-  const globalIsLight = globalBackgroundType === "color" && isLightColor(globalBackgroundColor);
+  const frameBg: React.CSSProperties = view.globalBackgroundType === "color" ? { background: view.globalBackgroundColor } : { background: "linear-gradient(to bottom, #0f172a, #020617)" };
+  const globalIsLight = view.globalBackgroundType === "color" && isLightColor(view.globalBackgroundColor);
+  const currentSection = sectionOf(blocks, selectedId);
+  const photos: PhotoInDesign[] = blocks.flatMap((b) => {
+    const where = BLOCK_LABEL[b.type] ?? b.type;
+    const imgs = [...(b.type === "image" ? b.images : []), ...(b.background?.images ?? []), ...(b.sectionImage ? [b.sectionImage] : [])];
+    return imgs.filter((i) => isValidSrc(i.src)).map((i) => ({ id: i.id, src: i.src, alt: i.alt ?? "", blockId: b.id, where }));
+  });
 
   // The canvas IS the device: its width is the selected phone viewport, so the
   // couple composes against exactly what a guest will hold. No inner cap: the
@@ -2526,7 +2682,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   const canvasClass = "rounded-[2.5rem] shadow-[0_22px_64px_-14px_rgba(15,23,42,0.45)]";
 
   // On a narrow screen Questions lives in the bottom drawer, never in the aside.
-  const shownLeftTab = isNarrow ? (narrowPanel === "layers" ? "layers" : "blocks") : leftTab;
+  const shownLeftTab: StudioTool = !isNarrow ? leftTab : narrowPanel && narrowPanel !== "properties" ? narrowPanel : "blocks";
+  const leftSheetOpen = narrowPanel !== null && narrowPanel !== "properties";
   // Narrow layout: one bottom stack (actions + panel tabs). Sheets sit right above it.
   const STACK_H = "calc(105px + env(safe-area-inset-bottom))";
   const kbOpen = (vv?.bottom ?? 0) > 40;
@@ -2562,6 +2719,23 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
       )}
       {eventId && <QuestionsTab eventGuid={eventId} onSaved={onQuestionSaved} onDirtyChange={setQuestionDirty} draftStore={questionDraftStore} />}
     </div>
+  );
+
+  // Page-wide settings: one panel, shown by the Styles tool and by the inspector's Page tab.
+  const pageSettings = (
+              <GlobalSettingsPanel
+                globalBackgroundType={globalBackgroundType} globalBackgroundColor={globalBackgroundColor}
+                globalOverlay={globalOverlay} accentColor={accentColor}
+                globalMusicUrl={globalMusicUrl} submitButtonColor={submitButtonColor}
+                submitButtonTextColor={submitButtonTextColor} submitButtonLabel={submitButtonLabel}
+                globalFontFamily={globalFontFamily} contentWidth={contentWidth}
+                blockMarginX={blockMarginX} blockMarginY={blockMarginY}
+                hasBackgroundAsset={!!globalBackgroundAsset}
+                previewBackdropColor={previewBackdropColor}
+                previewBackdropImage={previewBackdropImage}
+                onChange={(patch) => changePage(patch as Partial<DesignState>)}
+                onUploadBackground={handleBackgroundUpload}
+              />
   );
 
   // Status: each part is driven by its own real signal (designer/designStatus).
@@ -2602,7 +2776,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         <div className="w-px h-6 bg-gray-200 shrink-0 hidden md:block" />
 
         <div className="min-w-0 flex-1">
-          <p className="text-[10px] text-gray-400 uppercase tracking-widest leading-none mb-0.5 hidden md:block">RSVP Designer V4</p>
+          <p className="text-[10px] text-gray-400 uppercase tracking-widest leading-none mb-0.5 hidden md:block truncate">RSVP Designer V4</p>
           <p className="text-sm font-semibold text-gray-800 truncate leading-tight">{event?.title ?? "Untitled event"}</p>
           {isNarrow && <div className="mt-0.5 flex min-w-0 overflow-hidden">{statusEl}</div>}
         </div>
@@ -2621,42 +2795,6 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
           </button>
         </div>
 
-        {!isNarrow && <>
-        <div className="w-px h-6 bg-gray-200 shrink-0" />
-
-        {/* Device switcher: the canvas, preview and guest page all follow this.
-            Previously a hardcoded "430 px" label that lied about the real width. */}
-        <div className="flex items-center gap-0.5" role="group" aria-label="Preview device width">
-          {CONTENT_WIDTH_ORDER.map((key) => {
-            const opt = CONTENT_WIDTHS[key];
-            const active = normalizeContentWidth(contentWidth) === key;
-            return (
-              <button
-                key={key}
-                onClick={() => dispatch({ type: "SET_GLOBAL", payload: { contentWidth: key } })}
-                disabled={!editorReady}
-                aria-pressed={active}
-                title={`${opt.device}: ${opt.px}px · ${opt.hint}`}
-                className={`px-2 py-1 text-[11px] font-medium rounded-md transition ${
-                  active ? "bg-primary/10 text-primary" : "text-gray-400 hover:bg-gray-100 hover:text-gray-600"
-                }`}
-              >
-                {opt.px}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Zoom */}
-        <div className="flex items-center gap-1">
-          <button onClick={() => setZoom((z) => Math.max(50, z - 10))} className="w-6 h-6 flex items-center justify-center rounded text-gray-500 hover:bg-gray-100 text-sm transition" title="Zoom out">-</button>
-          <span className="text-[11px] font-mono text-gray-500 w-8 text-center">{zoom}%</span>
-          <button onClick={() => setZoom((z) => Math.min(150, z + 10))} className="w-6 h-6 flex items-center justify-center rounded text-gray-500 hover:bg-gray-100 text-sm transition" title="Zoom in">+</button>
-        </div>
-
-        <div className="w-px h-6 bg-gray-200 shrink-0" />
-
-        </>}
         {!isNarrow && statusEl}
 
         {/* Secondary actions: inline on wide screens, in a menu on narrow ones. */}
@@ -2672,7 +2810,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
           {liveVersion != null ? "View live" : "Share"}
         </button>
 
-        <button data-tour="designer-save" onClick={() => void handleSave()} disabled={actionsDisabled}
+        <button data-tour="designer-save" onClick={() => void requestSave()} disabled={actionsDisabled}
           className="hidden md:flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold border border-primary text-primary rounded-md hover:bg-primary/5 disabled:opacity-50 transition bg-white shrink-0">
           {isSaving || isUploadingForSave ? <><Spinner />&nbsp;Saving...</> : "Save draft"}
         </button>
@@ -2689,7 +2827,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
               <button role="menuitem" data-testid="more-questions" className="block w-full px-4 py-3 text-left text-xs hover:bg-gray-50"
                 onClick={() => { setMoreOpen(false); openQuestions(document.querySelector<HTMLElement>("[data-testid=more-trigger]")); }}>Questions</button>
               <button role="menuitem" className="block w-full px-4 py-3 text-left text-xs hover:bg-gray-50 disabled:opacity-50" disabled={actionsDisabled}
-                onClick={() => { setMoreOpen(false); void handleSave(); }}>Save draft</button>
+                onClick={() => { setMoreOpen(false); void requestSave(); }}>Save draft</button>
               <button role="menuitem" className="block w-full px-4 py-3 text-left text-xs hover:bg-gray-50"
                 onClick={() => { setMoreOpen(false); openSharePanel(); }}>{liveVersion != null ? "View live" : "Share"}</button>
             </div>
@@ -2697,7 +2835,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         </div>
 
         {/* Main action: save the draft, publish exactly that version, then show the link. */}
-        <button onClick={() => void handleSaveAndPublish()} disabled={actionsDisabled || isPublishing || isRetryingPublish}
+        <button onClick={requestPublish} disabled={actionsDisabled || isPublishing || isRetryingPublish}
           className="hidden md:flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-primary text-white rounded-md hover:bg-primary/90 disabled:opacity-50 transition shadow-sm shrink-0">
           {isPublishing || isRetryingPublish ? <><Spinner />&nbsp;Publishing...</> : "Publish & Share"}
         </button>
@@ -2768,26 +2906,70 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
       )}
 
       {/* ═══ MAIN AREA ═══ */}
-      <div inert={modalOpen || !isDesignLoaded} className="flex flex-1 overflow-hidden">
+      {/* Phone sheets are placed from the screen bottom (STACK_H), so only the wide layout anchors here. */}
+      <div inert={modalOpen || !isDesignLoaded} className={`flex flex-1 overflow-hidden ${isNarrow ? "" : "relative"}`}>
+
+        {/* ─── STUDIO RAIL ─── (phones use the bottom bar instead) */}
+        {!isNarrow && (
+          <nav aria-label="Studio tools" className="z-30 flex w-[76px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-gray-200 bg-white px-1.5 py-3">
+            {STUDIO_TOOLS.map(({ key, label, icon: ToolIcon }) => {
+              const on = leftTab === key && !leftCollapsed;
+              return (
+                <button key={key} type="button" onClick={() => requestLeftTab(key)} data-testid={`left-tab-${key}`} aria-pressed={on}
+                  className={`relative flex min-h-[60px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-primary ${on ? "bg-primary/10 text-primary" : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"}`}>
+                  <ToolIcon size={23} weight={on ? "fill" : "regular"} aria-hidden />
+                  {label}
+                  {key === "layers" && <span className="absolute right-1.5 top-1.5 text-[10px] tabular-nums text-gray-500">{blocks.length}</span>}
+                </button>
+              );
+            })}
+          </nav>
+        )}
 
         {/* ─── LEFT PANEL ─── */}
-        <aside ref={leftPanelRef} data-tour="designer-left-panel"
-          {...(isNarrow ? { role: "dialog", "aria-label": shownLeftTab === "layers" ? "Layers" : "Blocks", tabIndex: -1, onKeyDown: sheetKeys, "data-testid": "left-sheet" } : {})}
-          className={sheetBox(narrowPanel === "blocks" || narrowPanel === "layers")?.className ?? `flex flex-col overflow-hidden bg-white border-r border-gray-100 shrink-0 transition-all duration-200 ${leftCollapsed ? "w-0 border-r-0" : ""}`}
-          style={sheetBox(narrowPanel === "blocks" || narrowPanel === "layers")?.style ?? (leftCollapsed ? { width: 0 } : { width: shownLeftTab === "questions" ? 340 : 248 })}>
-          {sheetHeader(shownLeftTab === "layers" ? "Layers" : "Blocks")}
-          {/* Tabs (narrow screens use the bottom bar instead) */}
+        <aside ref={leftPanelRef} data-tour="designer-left-panel" inert={!isNarrow && leftCollapsed}
+          {...(isNarrow ? { role: "dialog", "aria-label": toolLabel(shownLeftTab), tabIndex: -1, onKeyDown: sheetKeys, "data-testid": "left-sheet" } : { "aria-label": toolLabel(shownLeftTab) })}
+          className={sheetBox(leftSheetOpen)?.className ?? `flex flex-col overflow-hidden bg-white border-gray-200 shrink-0 ${leftCollapsed ? "" : "border-r"} ${isCompact ? `absolute inset-y-0 left-[76px] z-20 ${leftCollapsed ? "" : "shadow-2xl"}` : ""}`}
+          style={sheetBox(leftSheetOpen)?.style ?? { width: leftCollapsed ? 0 : shownLeftTab === "questions" || shownLeftTab === "styles" ? 340 : 288 }}>
+          {sheetHeader(toolLabel(shownLeftTab))}
           {!isNarrow && (
-          <div className="flex border-b border-gray-100 shrink-0">
-            {(["questions", "blocks", "layers"] as const).map((tab) => (
-              <button key={tab} onClick={() => requestLeftTab(tab)} data-testid={`left-tab-${tab}`}
-                aria-pressed={shownLeftTab === tab}
-                className={`flex-1 px-1 py-2.5 text-[10px] font-bold uppercase tracking-wide transition border-b-2 ${shownLeftTab === tab ? "border-primary text-primary" : "border-transparent text-gray-400 hover:text-gray-600"}`}>
-                {tab === "layers" ? `Layers (${blocks.length})` : tab === "questions" ? "Questions" : "Blocks"}
+            <div className="flex shrink-0 items-center justify-between px-4 pb-1 pt-4">
+              <h2 className="font-[Georgia,serif] text-[22px] leading-tight tracking-tight text-gray-900">{toolLabel(shownLeftTab)}</h2>
+              <button type="button" onClick={() => setLeftCollapsed(true)} title="Hide panel" aria-label="Hide panel"
+                className="flex h-8 w-8 items-center justify-center rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-800">
+                <svg aria-hidden width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><polyline points="8 2 4 6 8 10" /></svg>
               </button>
-            ))}
-          </div>
+            </div>
           )}
+
+          {/* Only while showing: each thumbnail renders part of the real invitation. */}
+          {shownLeftTab === "templates" && (isNarrow ? leftSheetOpen : !leftCollapsed) && (
+            <TemplatesPanel
+              tryingId={trial?.id ?? null}
+              activeId={RSVP_TEMPLATES.find((t) => isTemplateActive(state, t))?.id ?? null}
+              keepsPhoto={keepsOwnBackground(state)}
+              renderThumb={(t) => <TemplateThumb look={{ ...state, ...applyTemplateLook(state, t) }} template={t} event={event} />}
+              onTry={tryTemplate}
+            />
+          )}
+
+          {shownLeftTab === "photos" && (
+            <PhotosPanel
+              background={{ type: globalBackgroundType, asset: globalBackgroundAsset, color: globalBackgroundColor }}
+              photos={photos}
+              onUploadBackground={(f) => void handleBackgroundUpload(f)}
+              onUsePlainColour={() => changePage({ globalBackgroundType: "color" })}
+              onAddPhotos={(f) => void handleImageUploadBlock(f)}
+              onOpenPhoto={(id) => {
+                dispatch({ type: "SELECT", payload: id });
+                setRightTab("block");
+                showOnCanvas(id);
+                setPendingScroll(`[data-block-id="${id}"]`);
+              }}
+            />
+          )}
+
+          {shownLeftTab === "styles" && <div data-testid="styles-panel" className="flex-1 overflow-y-auto">{pageSettings}</div>}
 
           {/* Search: shown in blocks tab */}
           {shownLeftTab === "blocks" && (
@@ -2842,14 +3024,14 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
                       className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-left border border-dashed border-gray-200 hover:border-rose-200 hover:bg-rose-50 cursor-pointer group transition disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:border-gray-200 disabled:hover:bg-transparent">
                       <div className="w-7 h-7 rounded-md bg-gray-100 flex items-center justify-center text-sm shrink-0 group-hover:bg-rose-100 transition">📋</div>
                       <div>
-                        <p className="text-[13px] font-medium text-gray-500 group-hover:text-[#c0415a] leading-tight">RSVP Form</p>
+                        <p className="text-[13px] font-medium text-gray-500 group-hover:text-primary leading-tight">RSVP Form</p>
                         <p className="text-[10px] text-gray-400">{firstGuestDetailsBlockId ? "Already added to this design" : "Guest details + questions + submit"}</p>
                       </div>
                     </button>
                     <label className="flex items-center gap-3 w-full px-3 py-2.5 rounded-lg text-left border border-dashed border-gray-200 hover:border-rose-200 hover:bg-rose-50 cursor-pointer group transition mt-1.5">
                       <div className="w-7 h-7 rounded-md bg-gray-100 flex items-center justify-center text-sm shrink-0 group-hover:bg-rose-100 transition">📷</div>
                       <div>
-                        <p className="text-[13px] font-medium text-gray-500 group-hover:text-[#c0415a] leading-tight">Upload image</p>
+                        <p className="text-[13px] font-medium text-gray-500 group-hover:text-primary leading-tight">Upload image</p>
                         <p className="text-[10px] text-gray-400">Adds an image block</p>
                       </div>
                       <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={(e) => e.target.files && handleImageUploadBlock(e.target.files)} />
@@ -2872,7 +3054,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
               {blocks.length === 0 ? (
                 <div className="px-3 py-10 text-center">
                   <p className="text-xs text-gray-400 mb-2">No blocks yet.</p>
-                  <button onClick={() => requestLeftTab("blocks")} className="text-xs font-semibold text-[#c0415a] hover:underline">Add your first block</button>
+                  <button onClick={() => requestLeftTab("blocks")} className="text-xs font-semibold text-primary hover:underline">Add your first block</button>
                 </div>
               ) : (
                 blocks.map((block, i) => (
@@ -2894,19 +3076,55 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
           )}
         </aside>
 
-        {/* Left panel collapse toggle */}
-        <button onClick={() => setLeftCollapsed((c) => !c)} title={leftCollapsed ? "Show panel" : "Hide panel"}
-          className="hidden md:block self-start mt-3 -ml-px bg-white border border-gray-200 rounded-r-md px-1 py-2 text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition z-10 shadow-sm"
-          style={{ marginLeft: leftCollapsed ? 0 : -1 }}>
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            {leftCollapsed ? <polyline points="4 2 8 6 4 10" /> : <polyline points="8 2 4 6 8 10" />}
-          </svg>
-        </button>
-
         {/* ─── CANVAS ─── */}
-        <main ref={canvasRef} data-tour="designer-canvas" className="flex-1 overflow-y-auto" style={{
-          backgroundColor: previewBackdropColor || "#eaecf0",
-          backgroundImage: previewBackdropImage ? `url(${previewBackdropImage})` : undefined,
+        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center justify-center gap-3 border-b border-gray-200 bg-white px-2 py-1.5">
+          <div role="group" aria-label="Invitation sections" className="flex items-center gap-0.5 rounded-lg bg-gray-100 p-0.5">
+            {STUDIO_SECTIONS.map(({ key, label }) => (
+              <button key={key} type="button" onClick={() => goToSection(key)} aria-pressed={currentSection === key}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold max-md:min-h-[36px] max-md:px-5 ${currentSection === key ? "bg-white text-primary shadow-sm" : "text-gray-600 hover:text-gray-900"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {/* Device switcher: the canvas, preview and guest page all follow this. */}
+          {!isNarrow && (
+        <div className="flex items-center gap-0.5" role="group" aria-label="Preview device width">
+          {CONTENT_WIDTH_ORDER.map((key) => {
+            const opt = CONTENT_WIDTHS[key];
+            const active = normalizeContentWidth(contentWidth) === key;
+            return (
+              <button
+                key={key}
+                onClick={() => changePage({ contentWidth: key })}
+                disabled={!editorReady}
+                aria-pressed={active}
+                title={`${opt.device}: ${opt.px}px · ${opt.hint}`}
+                className={`px-2 py-1 text-[11px] font-medium rounded-md transition ${
+                  active ? "bg-primary/10 text-primary" : "text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+                }`}
+              >
+                {opt.px}
+              </button>
+            );
+          })}
+        </div>
+          )}
+        </div>
+
+        {trial && (
+          <div data-testid="template-trial" role="status" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-primary/30 bg-white px-4 py-2 text-xs text-gray-700">
+            <span className="min-w-0 flex-1 basis-40">
+              <span className="font-semibold text-gray-900">Trying {trial.name}.</span> Nothing has changed yet.{keepsOwnBackground(state) ? " Your own background stays." : ""}
+            </span>
+            <button type="button" onClick={endTrial} className="min-h-[36px] rounded-md border border-gray-300 bg-white px-3 font-semibold text-gray-700 hover:bg-gray-50">Cancel</button>
+            <button type="button" onClick={acceptTemplate} className="min-h-[36px] rounded-md bg-primary px-3 font-semibold text-white hover:bg-primary/90">Use this look</button>
+          </div>
+        )}
+
+        <main ref={canvasRef} data-tour="designer-canvas" className="min-h-0 flex-1 overflow-y-auto" style={{
+          backgroundColor: view.previewBackdropColor || "#eaecf0",
+          backgroundImage: view.previewBackdropImage ? `url(${view.previewBackdropImage})` : undefined,
           backgroundSize: "cover",
           backgroundPosition: "center",
           backgroundAttachment: "local",
@@ -2917,30 +3135,29 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
             {/* Canvas breadcrumb */}
             {/* Width matches the card so the labels sit over it, not floating wide of it */}
             <div className="mb-3 flex items-center justify-between gap-3" style={isNarrow ? { width: "100%", maxWidth: widthOption.px } : { width: widthOption.px }}>
-              <p className="text-[11px] text-gray-500 min-w-0 truncate">
+              <p className="text-[11px] text-gray-600 min-w-0 truncate rounded-full bg-white/90 px-2.5 py-0.5">
                 <span className="font-semibold text-gray-700">{blocks.length}</span> {blocks.length === 1 ? "block" : "blocks"}
                 {selectedBlock && <span className="text-primary font-semibold"> · editing <em className="not-italic">{BLOCK_LABEL[selectedBlock.type]}</em></span>}
               </p>
-              <p className="text-[10px] text-gray-400 uppercase tracking-widest whitespace-nowrap shrink-0 max-md:hidden">
+              <p className="text-[10px] text-gray-600 uppercase tracking-widest whitespace-nowrap shrink-0 rounded-full bg-white/90 px-2.5 py-0.5 max-md:hidden">
                 📱 {widthOption.px} PX · {widthOption.device}
               </p>
             </div>
 
             {/* Invitation card: width = the selected device viewport. */}
             <div className={`relative transition-all duration-300 overflow-hidden ${canvasClass}`}
-              style={{ ...frameBg, ...(isNarrow ? { width: "100%", maxWidth: widthOption.px } : { width: widthOption.px }), minHeight: 700, fontFamily: globalFontFamily || "Georgia, 'Times New Roman', serif" }}
+              style={{ ...frameBg, ...(isNarrow ? { width: "100%", maxWidth: widthOption.px } : { width: widthOption.px }), minHeight: 700, fontFamily: view.globalFontFamily || "Georgia, 'Times New Roman', serif" }}
               onClick={(e) => { if (e.currentTarget === e.target) dispatch({ type: "SELECT", payload: null }); }}>
 
               {/* Global background image/video layer */}
-              {globalBackgroundType === "image" && globalBackgroundAsset && (
-                <div className="absolute inset-0 bg-cover bg-center pointer-events-none" style={{ backgroundImage: `url(${globalBackgroundAsset})` }} />
+              {view.globalBackgroundType === "image" && view.globalBackgroundAsset && (
+                <div className="absolute inset-0 bg-cover bg-center pointer-events-none" style={{ backgroundImage: `url(${view.globalBackgroundAsset})` }} />
               )}
-              {globalBackgroundType === "video" && globalBackgroundAsset && (
-                <video className="absolute inset-0 w-full h-full object-cover pointer-events-none" src={globalBackgroundAsset} autoPlay loop muted playsInline />
+              {view.globalBackgroundType === "video" && view.globalBackgroundAsset && (
+                <video className="absolute inset-0 w-full h-full object-cover pointer-events-none" src={view.globalBackgroundAsset} autoPlay loop muted playsInline />
               )}
-              {(globalBackgroundType === "image" || globalBackgroundType === "video") && (
-                <div className="absolute inset-0 pointer-events-none" style={{ background: `rgba(15,23,42,${globalOverlay})` }} />
-              )}
+              {/* Over plain colours too: the guest page always draws it. */}
+              <div className="absolute inset-0 pointer-events-none" style={{ background: `rgba(15,23,42,${view.globalOverlay})` }} />
 
               {/* Blocks: no inner cap; the card edge is the viewport edge, same as preview/public */}
               <div
@@ -2968,11 +3185,11 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
                   </div>
                 )}
 
-                {blocks.map((block, i) => (
+                {view.blocks.map((block, i) => (
                   <V4CanvasBlock
                     key={block.id} block={block}
                     isSelected={selectedId === block.id}
-                    accentColor={accentColor} globalIsLight={globalIsLight}
+                    accentColor={view.accentColor} globalIsLight={globalIsLight}
                     event={event} questions={allQuestions}
                     askedQuestions={askedQuestions} isFirstGuestDetailsBlock={block.id === firstGuestDetailsBlockId}
                     isDuplicateFormField={duplicateFormFieldBlockIds.has(block.id)}
@@ -2999,12 +3216,13 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
             </div>
           </div>
         </main>
+        </div>
 
         {/* ─── RIGHT PANEL ─── */}
         <aside ref={rightPanelRef} data-tour="designer-right-panel"
           {...(isNarrow ? { role: "dialog", "aria-label": "Properties", tabIndex: -1, onKeyDown: sheetKeys, "data-testid": "properties-sheet" } : {})}
           className={sheetBox(narrowPanel === "properties")?.className ?? "flex flex-col overflow-hidden bg-white border-l border-gray-100 shrink-0"}
-          style={sheetBox(narrowPanel === "properties")?.style ?? { width: 360 }}>
+          style={sheetBox(narrowPanel === "properties")?.style ?? { width: isCompact ? 300 : 340 }}>
           {sheetHeader("Properties")}
           <div className="flex border-b border-gray-100 shrink-0">
             {(["block", "page"] as const).map((tab) => (
@@ -3051,7 +3269,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
                       ))}
                     </div>
                   </div>
-                  <button onClick={() => setRightTab("page")} className="mt-4 text-xs font-semibold text-[#c0415a] hover:underline">Edit page settings</button>
+                  <button onClick={() => setRightTab("page")} className="mt-4 text-xs font-semibold text-primary hover:underline">Edit page settings</button>
                 </div>
               )}
             </div>
@@ -3059,19 +3277,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
 
           {rightTab === "page" && (
             <div className="flex-1 overflow-y-auto">
-              <GlobalSettingsPanel
-                globalBackgroundType={globalBackgroundType} globalBackgroundColor={globalBackgroundColor}
-                globalOverlay={globalOverlay} accentColor={accentColor}
-                globalMusicUrl={globalMusicUrl} submitButtonColor={submitButtonColor}
-                submitButtonTextColor={submitButtonTextColor} submitButtonLabel={submitButtonLabel}
-                globalFontFamily={globalFontFamily} contentWidth={contentWidth}
-                blockMarginX={blockMarginX} blockMarginY={blockMarginY}
-                hasBackgroundAsset={!!globalBackgroundAsset}
-                previewBackdropColor={previewBackdropColor}
-                previewBackdropImage={previewBackdropImage}
-                onChange={(patch) => dispatch({ type: "SET_GLOBAL", payload: patch as Partial<DesignState> })}
-                onUploadBackground={handleBackgroundUpload}
-              />
+              {pageSettings}
             </div>
           )}
         </aside>
@@ -3085,49 +3291,49 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
               className="min-h-[40px] flex-1 disabled:opacity-50 rounded-md border border-gray-200 bg-white px-1 text-xs font-medium text-gray-700">Preview</button>
             <button type="button" onClick={openSharePanel}
               className="min-h-[40px] flex-1 rounded-md border border-gray-200 bg-white px-1 text-xs font-medium text-gray-700">{liveVersion != null ? "View live" : "Share"}</button>
-            <button type="button" onClick={() => void handleSave()} disabled={actionsDisabled}
+            <button type="button" onClick={() => void requestSave()} disabled={actionsDisabled}
               className="min-h-[40px] flex-1 rounded-md border border-primary bg-white px-1 text-xs font-semibold text-primary disabled:opacity-50">
               {isSaving || isUploadingForSave ? "Saving..." : "Save draft"}
             </button>
-            <button type="button" onClick={() => void handleSaveAndPublish()} disabled={actionsDisabled || isPublishing || isRetryingPublish}
+            <button type="button" onClick={requestPublish} disabled={actionsDisabled || isPublishing || isRetryingPublish}
               aria-label="Publish & Share"
               className="min-h-[40px] flex-[1.2] rounded-md bg-primary px-1 text-xs font-semibold text-white shadow-sm disabled:opacity-50">
               {isPublishing || isRetryingPublish ? "Publishing..." : "Publish"}
             </button>
           </div>
           <nav aria-label="Designer panels" className="flex h-[52px] border-t border-gray-100">
-            {[
-              ["left-tab-blocks", "Blocks", activeSheet === "blocks"],
-              ["left-tab-layers", `Layers (${blocks.length})`, activeSheet === "layers"],
-              ["left-tab-questions", "Questions", activeSheet === "questions"],
-              ["tab-properties", selectedBlock ? "Edit block" : "Edit", activeSheet === "properties"],
-            ].map(([id, label, on]) => (
-              <button key={id as string} type="button" data-testid={id as string} aria-pressed={on as boolean}
-                onClick={(e) => {
-                  const el = e.currentTarget;
-                  if (id === "left-tab-blocks") openNarrowPanel("blocks", el);
-                  else if (id === "left-tab-layers") openNarrowPanel("layers", el);
-                  else if (id === "tab-properties") openNarrowPanel("properties", el);
-                  else if (drawerOpen) requestCloseDrawer();
-                  else openQuestions(el);
-                }}
-                className={`flex-1 border-t-2 px-1 text-[11px] font-bold uppercase tracking-wide ${on ? "border-primary text-primary" : "border-transparent text-gray-500"}`}>
-                {label as string}
-              </button>
-            ))}
+            {[...STUDIO_TOOLS, { key: "properties" as const, label: "Edit", icon: PencilSimple }].map(({ key, label, icon: ToolIcon }) => {
+              const on = activeSheet === key;
+              return (
+                <button key={key} type="button" data-testid={key === "properties" ? "tab-properties" : `left-tab-${key}`} aria-pressed={on}
+                  onClick={(e) => {
+                    if (key !== "questions") openNarrowPanel(key, e.currentTarget);
+                    else if (drawerOpen) requestCloseDrawer();
+                    else openQuestions(e.currentTarget);
+                  }}
+                  className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 border-t-2 text-[10px] font-medium ${on ? "border-primary text-primary" : "border-transparent text-gray-600"}`}>
+                  <ToolIcon size={20} weight={on ? "fill" : "regular"} aria-hidden />
+                  {label}
+                </button>
+              );
+            })}
           </nav>
         </div>
       )}
 
       {/* ═══ STATUS BAR ═══ */}
-      <footer inert={modalOpen || !isDesignLoaded} className="hidden md:flex items-center px-4 gap-4 shrink-0 border-t border-gray-200" style={{ height: 26, background: "#f8f8fb", fontSize: 11, color: "#aaa" }}>
+      <footer inert={modalOpen || !isDesignLoaded} className="hidden md:flex items-center px-4 gap-4 shrink-0 border-t border-gray-200" style={{ height: 34, background: "#fff", fontSize: 11, color: "#6b6460" }}>
         <span>{blocks.length} block{blocks.length !== 1 ? "s" : ""}</span>
         <span className="w-px h-3 bg-gray-200" />
         <span>{event?.title ?? "No event"}</span>
         <span className="w-px h-3 bg-gray-200" />
         <span>RSVP Designer V4</span>
         <span className="w-px h-3 bg-gray-200" />
-        <span className="text-[10px]">Zoom {zoom}%</span>
+        <span className="flex items-center gap-1">
+          <button type="button" onClick={() => setZoom((z) => Math.max(50, z - 10))} title="Zoom out" className="flex h-7 w-7 items-center justify-center rounded text-sm hover:bg-gray-100">-</button>
+          <span className="w-9 text-center tabular-nums">{zoom}%</span>
+          <button type="button" onClick={() => setZoom((z) => Math.min(150, z + 10))} title="Zoom in" className="flex h-7 w-7 items-center justify-center rounded text-sm hover:bg-gray-100">+</button>
+        </span>
         <span className="ml-auto">
           {status.primary}{status.secondary ? ` · ${status.secondary}` : ""}
         </span>
@@ -3144,6 +3350,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
           eventLocation={event?.location}
           autoRsvpForm={!firstGuestDetailsBlockId}
           onRestoreStarter={restoreStarterBlocks}
+          onPublish={actionsDisabled || trial ? undefined : () => { closePreview(); requestPublish(); }}
+          note={trial ? `Showing ${trial.name}, which you are only trying. Use it on the canvas to keep it.` : undefined}
           onClose={closePreview}
         />
       )}
@@ -3154,7 +3362,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
           url={guestUrl}
           liveVersion={liveVersion}
           publishState={publishState}
-          onPublish={() => { setShowSharePanel(false); void handleSaveAndPublish(); }}
+          onPublish={() => { setShowSharePanel(false); requestPublish(); }}
           isPublishing={isPublishing || isRetryingPublish}
           justPublished={justPublished}
           eventSettingsPath={`/app/events/${eventId}/edit`}

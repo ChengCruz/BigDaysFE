@@ -432,7 +432,7 @@ export default function CoupleBudgetPage() {
           the hint would point at a control that isn't on screen. */}
       {!isDemoActive() && (
         <p className="text-center text-[11.5px] text-text/40">
-          Need reports or to edit the budget itself? Switch to advanced view from your account menu.
+          Need reports or to edit the budget itself? Switch to Planner at the top of the page.
         </p>
       )}
 

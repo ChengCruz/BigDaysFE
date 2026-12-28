@@ -25,6 +25,10 @@ interface Props {
   autoRsvpForm?: boolean;
   /** Puts the starter blocks back into the editor (empty design only). */
   onRestoreStarter?: () => void;
+  /** The next step once it looks right: save and publish this design. Omitted while that is not possible. */
+  onPublish?: () => void;
+  /** Replaces the usual note, when what is shown is not the design itself. */
+  note?: string;
   onClose: () => void;
 }
 
@@ -34,7 +38,7 @@ interface Props {
  * is sent, saved or tracked: RsvpFormRenderer's preview mode has no submit,
  * captcha or analytics, and this modal calls no API of its own.
  */
-export function GuestPreviewModal({ design, formFields, eventId, eventDate, eventTime, eventLocation, autoRsvpForm, onRestoreStarter, onClose }: Props) {
+export function GuestPreviewModal({ design, formFields, eventId, eventDate, eventTime, eventLocation, autoRsvpForm, onRestoreStarter, onPublish, note, onClose }: Props) {
   const [width, setWidth] = useState<Width>(normalizeContentWidth(design.contentWidth));
   const closeRef = useRef<HTMLButtonElement>(null);
 
@@ -66,12 +70,18 @@ export function GuestPreviewModal({ design, formFields, eventId, eventDate, even
           </button>
         </div>
         <p data-testid="guest-preview-note" className="min-w-0 flex-1 basis-64 text-xs text-gray-500">
-          Questions are live: guests always see your current questions. Design changes reach guests when you publish.
+          {note ?? "Questions are live: guests always see your current questions. Design changes reach guests when you publish."}
         </p>
         <button ref={closeRef} type="button" onClick={onClose}
           className="rounded-md border border-gray-300 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50">
           Close preview
         </button>
+        {onPublish && !isEmpty && (
+          <button type="button" onClick={onPublish}
+            className="rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90">
+            Publish & Share
+          </button>
+        )}
       </div>
       {autoRsvpForm && !isEmpty && (
         <p data-testid="guest-preview-auto-rsvp" role="status" className="shrink-0 bg-amber-100 px-4 py-2 text-xs text-amber-900">

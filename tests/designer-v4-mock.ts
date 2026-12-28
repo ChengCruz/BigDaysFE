@@ -52,6 +52,8 @@ export interface Srv {
   questionWriteGate?: Promise<void>;
   /** When set, the served design uses this (already uploaded) page background image. */
   bgAsset?: string;
+  /** When set, served as the design's theme, and replaced by the theme of every accepted save. */
+  theme?: Record<string, any>;
   /** Number of Media/Upload requests that arrived. */
   uploads: number;
   /** URLs handed out by Media/Upload, in order. */
@@ -84,7 +86,7 @@ export const DEFAULT_BLOCKS: Block[] = [
   { id: 'cta1', type: 'cta', ctaLabel: 'Send reply', align: 'center' },
 ];
 
-export function designBody(s: Pick<Srv, 'blocks' | 'version' | 'live'> & { bgAsset?: string }) {
+export function designBody(s: Pick<Srv, 'blocks' | 'version' | 'live'> & { bgAsset?: string; theme?: Record<string, any> }) {
   return {
     rsvpDesignId: 1,
     eventGuid: MOCK_EVENT_GUID,
@@ -97,7 +99,7 @@ export function designBody(s: Pick<Srv, 'blocks' | 'version' | 'live'> & { bgAss
     lastUpdated: '2026-12-01T10:00:00Z',
     design: {
       blocks: s.blocks,
-      theme: { background: s.bgAsset ? { type: 'image', color: '#0f172a', assetUrl: s.bgAsset } : { type: 'color', color: '#0f172a', assetUrl: '' }, accentColor: '#f97316', overlayOpacity: 0.3 },
+      theme: s.theme ?? { background: s.bgAsset ? { type: 'image', color: '#0f172a', assetUrl: s.bgAsset } : { type: 'color', color: '#0f172a', assetUrl: '' }, accentColor: '#f97316', overlayOpacity: 0.3 },
       layout: { width: 393, maxHeight: 0 },
       flowPreset: 'serene',
       previewModes: ['mobile', 'desktop'],
@@ -195,6 +197,7 @@ export async function openDesignerV4(page: Page, init: Partial<Srv> = {}, opts: 
       s.noDesign = false;
       s.version += 1;
       if (Array.isArray(body?.design?.blocks)) s.blocks = body.design.blocks;
+      if (s.theme && body?.design?.theme) s.theme = body.design.theme;
       if (s.saveMode === 'badVersion') {
         return route.fulfill({ status: 200, json: { isSuccess: true, data: { ...designBody(s), version: 0 } } });
       }

@@ -7,10 +7,9 @@
 // sticks in localStorage. Nobody is locked out of planner features; see
 // docs/COUPLE_MODE.md.
 //
-// NOTE: the UI calls these "simple view" and "advanced view"; the code keeps
-// "couple" and "planner". The stored value is a persisted user preference, so
-// renaming the union would silently reset everyone's saved choice to the role
-// default. Change labels, not identifiers.
+// NOTE: the stored value is a persisted user preference, so renaming the union
+// would silently reset everyone's saved choice to the role default. If the
+// labels in ViewSwitch ever change, change labels only, not identifiers.
 
 import { createContext, useContext, useState, useEffect, useMemo, useCallback } from "react";
 import type { ReactNode } from "react";
@@ -78,7 +77,10 @@ export function UiModeProvider({ children }: { children: ReactNode }) {
   // planner mode with no control to leave it. It deliberately does not WRITE to
   // localStorage, so their real saved preference is untouched when they return.
   const demo = isDemoActive();
-  const mode: UiMode = demo ? "couple" : (override ?? defaultMode);
+  // Crew are always on the operational pages. A helper signing in on a browser
+  // with uiMode=couple saved would otherwise get couple tabs that AppLayout
+  // redirects away from, and no switch to leave with.
+  const mode: UiMode = demo ? "couple" : userRole === 6 ? "planner" : (override ?? defaultMode);
 
   useEffect(() => {
     try {

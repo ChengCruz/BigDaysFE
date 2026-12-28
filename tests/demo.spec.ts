@@ -215,7 +215,7 @@ test.describe('Demo mode isolation', () => {
     const body = page.locator('body');
     // Rail + account menu: all of these hit endpoints the adapter passes through
     // to the real backend, or end a session that was never started.
-    await expect(page.getByRole('button', { name: /Switch to advanced view/i })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Workspace view' })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /What's new/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /Get help/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /Your account/i })).toHaveCount(0);
@@ -225,7 +225,7 @@ test.describe('Demo mode isolation', () => {
     await expect(page.getByLabel(/Account/i)).toHaveCount(0);
     await expect(body).not.toContainText(/Colours:/i);
     // And the body copy that would otherwise point at the missing switch.
-    await expect(body).not.toContainText(/Switch to advanced view from your account menu/i);
+    await expect(body).not.toContainText(/Switch to Planner/i);
   });
 
   test('hides the event-switcher actions that lead nowhere', async ({ page }) => {

@@ -618,7 +618,7 @@ test.describe('J03: the Guests invitation card tells the truth', () => {
 
   test('the designer link keeps its new-tab security attributes', async ({ page }) => {
     await open(page, newSrv([]), '/app/guests');
-    const link = page.getByRole('link', { name: /Design invite/ });
+    const link = page.locator('main').getByRole('link', { name: /Design invite/ });
     await expect(link).toHaveAttribute('target', '_blank');
     await expect(link).toHaveAttribute('rel', /noopener/);
     await expect(link).toHaveAttribute('rel', /noreferrer/);

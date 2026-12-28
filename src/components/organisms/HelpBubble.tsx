@@ -90,7 +90,9 @@ export function HelpBubble() {
   const showHint = hintVisible && !open;
 
   return (
-    <div className="fixed bottom-6 right-6 z-40" data-tour="help-bubble">
+    // Below the sidebar drawer (z-20 backdrop, z-30 panel) on phones, so it cannot
+    // cover the drawer's last links.
+    <div className="fixed bottom-6 right-6 z-[15] md:z-40" data-tour="help-bubble">
       {showHint && (
         <div className="absolute bottom-full right-0 mb-3 w-72 rounded-xl shadow-xl bg-white dark:bg-accent border border-primary/30 overflow-hidden">
           <div className="p-4 flex items-start gap-3">
