@@ -211,13 +211,14 @@ export default function LandingPage() {
         <section className="lp-intro">
           <div className="lp-eyebrow">Wedding planning for couples</div>
           <h1>From the first<br />invite to the<br /><i>last dance.</i></h1>
-          <p>
-            Design your invitation, collect RSVPs and give every guest a seat. Keep the wedding budget in the same place.
-          </p>
+          {/* Before the text on purpose: short phones show it in this order (LandingPage.css). */}
           <div className="lp-row">
             <PrimaryCta />
             <a className="lp-link" href="#features">See the tools</a>
           </div>
+          <p>
+            Design your invitation, collect RSVPs and give every guest a seat. Keep the wedding budget in the same place.
+          </p>
           {isDemoEnabled && (
             <div className="lp-hint">
               No account needed to explore. Ready to plan yours? <Link to="/login">Get started</Link>

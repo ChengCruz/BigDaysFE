@@ -27,10 +27,15 @@
 .lp-link { border-bottom: 1px solid #af806f; font-size: 15px; }
 .lp-link:hover, .lp-hint a:hover { color: var(--lp-rose); }
 
-/* Hero */
+/* Hero. In the markup the actions come before the text, the order short phones
+   show. Everywhere else `order` puts the text first; it holds nothing focusable,
+   so tab order matches what is on screen either way. */
 .lp-hero { display: grid; grid-template-columns: 46% 54%; align-items: center; padding: clamp(40px, 5vw, 76px) 0 44px; }
-.lp-intro p { font-size: 18px; color: #65544a; max-width: 425px; margin: 24px 0 34px; }
-.lp-hint { font-size: 13px; color: #786858; margin-top: 14px; }
+.lp-intro { display: flex; flex-direction: column; }
+.lp-intro h1 { margin-bottom: 0; }
+.lp-intro p { order: 1; font-size: 18px; color: #65544a; max-width: 425px; margin: 24px 0 34px; }
+.lp-intro .lp-row { order: 2; }
+.lp-hint { order: 3; font-size: 13px; color: #786858; margin-top: 14px; }
 .lp-hint a { white-space: nowrap; color: var(--lp-ink); text-decoration: underline; text-underline-offset: 3px; }
 
 /* Invitation fan. Text is sized in cqw so each card scales as one picture. */
@@ -103,7 +108,7 @@ a.lp-rsvp:hover { background: #fff; color: var(--lp-rose); }
   .lp-intro { text-align: center; }
   .lp-intro p { max-width: 420px; margin: 16px auto 22px; }
   .lp-intro .lp-row { justify-content: center; gap: 12px 16px; }
-  .lp h1 { font-size: clamp(42px, 11vw, 60px); margin: 14px 0; }
+  .lp h1 { font-size: clamp(42px, 11vw, 60px); margin: 14px 0 0; }
   .lp-eyebrow { font-size: 10px; }
   .lp-eyebrow::before { display: none; }
   .lp-stage { max-width: 485px; margin: 32px auto 4px; aspect-ratio: 1.16; }
@@ -120,6 +125,20 @@ a.lp-rsvp:hover { background: #fff; color: var(--lp-rose); }
   .lp-journey { padding-top: 45px; }
   .lp-faq { padding: 45px 0; }
   .lp-faq .lp-row { margin-bottom: 25px; }
+}
+/* Short phones: the first-visit cookie notice covers the lower part of the screen,
+   so the main action moves up under the heading, clear of it. */
+@media (max-width: 780px) and (max-height: 780px) {
+  .lp-hero { padding-top: 16px; }
+  .lp h1 { margin-top: 8px; }
+  .lp-intro .lp-row { order: 0; margin-top: 12px; }
+  .lp-intro p { margin: 18px auto 0; }
+}
+@media (max-width: 780px) and (max-height: 620px) {
+  .lp-hero { padding-top: 6px; }
+  .lp-eyebrow { display: none; }
+  .lp h1 { font-size: 32px; margin-top: 4px; }
+  .lp-intro .lp-row { margin-top: 8px; }
 }
 @media (max-width: 480px) {
   .lp-journey ol { grid-template-columns: 1fr; gap: 22px; }
