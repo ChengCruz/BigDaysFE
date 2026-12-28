@@ -87,6 +87,23 @@ export function countdownToEvent(
 }
 
 /**
+ * "337 days to go", "Tomorrow", "Today" or "3 days ago"; null without a date.
+ *
+ * Counts whole days to the event's start time, like the Home countdown, so the
+ * same event never reads 337 days on one screen and 338 on another. Today,
+ * tomorrow and past dates go by the calendar.
+ */
+export function countdownLabel(dateStr?: string | null, timeStr?: string | null): string | null {
+  const calendar = daysUntilEvent(dateStr);
+  if (calendar === null) return null;
+  if (calendar === 0) return "Today";
+  if (calendar < 0) return `${-calendar} ${calendar === -1 ? "day" : "days"} ago`;
+  const whole = countdownToEvent(dateStr, timeStr)?.days ?? calendar;
+  if (whole < 1) return "Tomorrow";
+  return `${whole} ${whole === 1 ? "day" : "days"} to go`;
+}
+
+/**
  * Formats an event time string (HH:MM) as a 12-hour AM/PM string.
  *
  * NOTE: Event time is stored in the DB as local time (GMT+8); no UTC conversion

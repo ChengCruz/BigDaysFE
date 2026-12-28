@@ -274,36 +274,16 @@ test.describe('C02 crew + normal user views', () => {
     await page.screenshot({ path: 'C:/Users/User/Desktop/MYBigDay RSVP Evidence/R6/C02-crew-checkin-bound-event.png' });
   });
 
-  const narrow = (page: Page) => (page.viewportSize()?.width ?? 1280) < 768;
-
-  /** Planner view -> simple view. Below md the planner sidebar is a drawer behind "Toggle sidebar". */
-  async function goSimple(page: Page) {
-    if (narrow(page)) await page.getByLabel('Toggle sidebar').click();
-    await page.getByRole('button', { name: 'Switch to simple view' }).click();
-  }
-  /** True when the page is in the simple view. Below md the switch lives in the Account menu. */
-  async function inSimple(page: Page) {
-    if (narrow(page)) {
-      // The planner shell has no Account menu; only the simple shell does.
-      if ((await page.getByLabel('Account').count()) === 0) return false;
-      await page.getByLabel('Account').click();
-      const there = await page.getByRole('button', { name: 'Switch to advanced view' }).isVisible();
-      await page.keyboard.press('Escape');
-      return there;
-    }
-    return page.getByRole('button', { name: /Switch to advanced view/i }).first().isVisible();
-  }
-  async function goAdvanced(page: Page) {
-    if (narrow(page)) {
-      const item = page.getByRole('button', { name: 'Switch to advanced view' });
-      if (!(await item.isVisible())) await page.getByLabel('Account').click(); // menu may still be open
-      await item.click();
-    } else {
-      await page.getByRole('button', { name: /Switch to advanced view/i }).first().click();
-    }
-  }
+  /** The Couple | Planner control in the header, the same at every width. */
+  const viewButton = (page: Page, name: 'Couple' | 'Planner') =>
+    page.getByRole('group', { name: 'Workspace view' }).getByRole('button', { name, exact: true });
+  const goSimple = (page: Page) => viewButton(page, 'Couple').click();
+  const goAdvanced = (page: Page) => viewButton(page, 'Planner').click();
   async function expectSimple(page: Page, simple: boolean) {
-    await expect.poll(() => inSimple(page)).toBe(simple);
+    await expect(viewButton(page, 'Couple')).toHaveAttribute('aria-pressed', String(simple));
+    await expect(viewButton(page, 'Planner')).toHaveAttribute('aria-pressed', String(!simple));
+    // The pressed state must match the shell on screen: only couple mode has a Money tab.
+    await expect(page.getByRole('link', { name: 'Money' })).toHaveCount(simple ? 1 : 0);
   }
 
   test('normal user has two views and the choice persists across reload and navigation', async ({ page }) => {

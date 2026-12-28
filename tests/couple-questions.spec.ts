@@ -145,12 +145,12 @@ test.describe('Step 1 on the guest list points at the section-matching url', () 
     // Spec J03: Design invite -> Preview -> Publish & Share -> Replies, questions
     // are an optional card. Assert on position, not just presence.
     await expect(page.getByText(/Main path: Design invite → Preview → Publish & Share → Replies/)).toBeVisible();
-    const designBox = await page.getByRole('link', { name: /Design invite/ }).boundingBox();
+    const designBox = await page.locator('main').getByRole('link', { name: /Design invite/ }).boundingBox();
     const questionsBox = await page.getByRole('button', { name: /^Optional Questions/ }).boundingBox();
     const repliesBox = await page.getByRole('button', { name: /^Step 2 Replies/ }).boundingBox();
     expect(designBox!.x).toBeLessThan(questionsBox!.x);
     expect(questionsBox!.x).toBeLessThan(repliesBox!.x);
-    await expect(page.getByText('Opens in a new tab')).toBeVisible();
+    await expect(page.locator('main').getByText('Opens in a new tab')).toBeVisible();
   });
 
   test('step 1 reads "Basic RSVP only" when no questions exist yet', async ({ page }) => {

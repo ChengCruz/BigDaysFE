@@ -233,7 +233,7 @@ test.describe('H01: zero, one and many events', () => {
     const trigger = page.getByRole('button', { name: /Test Wedding/ }).first();
     await expect(trigger).toContainText('01 Dec 2026');
     await trigger.click();
-    const options = page.getByRole('option');
+    const options = page.getByRole('listbox').getByRole('option');
     await expect(options).toHaveCount(2);
     await expect(options.nth(0)).toContainText(/01 Dec 2026|20 May 2027/);
     await expect(options.filter({ hasText: '20 May 2027' })).toHaveCount(1);
@@ -249,7 +249,7 @@ test.describe('H01: zero, one and many events', () => {
     await page.reload();
     await expect(page.locator('h1:has-text("Test Wedding")')).toBeVisible();
     await page.getByRole('button', { name: /Test Wedding/ }).first().click();
-    await page.getByRole('option', { name: /Rooftop Vows/ }).click();
+    await page.getByRole('listbox').getByRole('option', { name: /Rooftop Vows/ }).click();
     await expect(page.locator('h1:has-text("Rooftop Vows")')).toBeVisible();
     await expect(page.locator('h1:has-text("Test Wedding")')).toHaveCount(0);
   });
