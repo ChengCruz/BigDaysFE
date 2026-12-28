@@ -54,7 +54,7 @@ complete integration surface, and each is a single conditional or call:
 | `components/pages/CheckIn/CheckInPage.tsx` | the check-in gate, the hidden Practice button, and the unmounted practice modal |
 | `components/pages/Tables/FloorPlanPage.tsx` | the save gate (the canvas itself is never gated) |
 | `components/pages/Budget/CoupleBudgetPage.tsx` | the advanced-view hint guard |
-| `components/pages/Landing/LandingPage.tsx` | the two "See a live demo" CTAs |
+| `components/pages/Landing/LandingPage.tsx` | the "Try a sample wedding" CTAs, the invitation card's RSVP link and date (`DEMO_EVENT_DATE`), and the first FAQ entry |
 | `components/pages/Public/Features/FeaturesPage.tsx` | the "See a live demo" CTA |
 
 `grep -rn 'from "\(\.\./\)*demo"' src` finds all of them.
