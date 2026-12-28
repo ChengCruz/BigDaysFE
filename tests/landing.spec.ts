@@ -1,9 +1,17 @@
 import { test, expect } from '@playwright/test';
+import { loadEnv } from 'vite';
 
 /**
- * The public home page. The /demo links only render with VITE_DEMO_ENABLED=true
- * (set in .env.test, which CI does not have), so those tests skip without it.
+ * The public home page. What it offers depends on VITE_DEMO_ENABLED, so the flag
+ * is read from the same place the dev server reads it (the environment, then
+ * .env.test), never from what the page rendered: a missing link has to fail.
  */
+const demoEnabled =
+  loadEnv('test', process.cwd(), 'VITE_').VITE_DEMO_ENABLED?.trim().toLowerCase() === 'true';
+const primaryCta = demoEnabled
+  ? { name: /^Try a sample wedding/, href: '/demo' }
+  : { name: /^Start planning/, href: '/login' };
+
 test.describe('Landing page', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -47,7 +55,11 @@ test.describe('Landing page', () => {
   test('questions open and close', async ({ page }) => {
     const answer = page.getByText('They can respond directly through the RSVP link you share.');
     const question = page.getByText('Do my guests need to sign up?');
-    if (await answer.isVisible()) await question.click(); // first entry when the demo is off
+    if (!demoEnabled) {
+      // First entry when the demo is off, so it starts open.
+      await expect(answer).toBeVisible();
+      await question.click();
+    }
     await expect(answer).toBeHidden();
     await question.click();
     await expect(answer).toBeVisible();
@@ -60,10 +72,17 @@ test.describe('Landing page', () => {
     await expect(page.locator('meta[name="description"]')).toHaveCount(0);
   });
 
+  test('offers the sample wedding only when the demo is on', async ({ page }) => {
+    const main = page.locator('.lp');
+    await expect(main.getByRole('link', { name: primaryCta.name })).toHaveCount(2);
+    await expect(main.getByRole('link', { name: primaryCta.name }).first()).toHaveAttribute('href', primaryCta.href);
+    await expect(main.locator('a[href="/demo"]')).toHaveCount(demoEnabled ? 3 : 0);
+    await expect(main.getByText('What can I try in the sample wedding?')).toHaveCount(demoEnabled ? 1 : 0);
+  });
+
   test('the sample wedding link opens the real demo', async ({ page }) => {
-    const cta = page.getByRole('link', { name: 'Try a sample wedding' }).first();
-    test.skip(!(await cta.isVisible()), 'VITE_DEMO_ENABLED is off');
-    await cta.click();
+    test.skip(!demoEnabled, 'VITE_DEMO_ENABLED is off');
+    await page.getByRole('link', { name: primaryCta.name }).first().click();
     await expect(page).toHaveURL(/\/app\/guests/);
     await expect(page.getByText(/Sample wedding/i)).toBeVisible();
   });
@@ -72,4 +91,42 @@ test.describe('Landing page', () => {
     await page.getByRole('link', { name: /^(Get started|Start planning)/ }).first().click();
     await expect(page).toHaveURL(/\/login$/);
   });
+});
+
+test.describe('Landing page on a small phone, first visit', () => {
+  for (const height of [640, 568]) {
+    for (const [button, choice] of [
+      ['Reject analytics', 'denied'],
+      ['Accept analytics', 'granted'],
+    ]) {
+      test(`320x${height}: the main action is clear of the cookie notice (${choice})`, async ({ page }) => {
+        await page.setViewportSize({ width: 320, height });
+        await page.goto('/');
+        const notice = page.getByRole('dialog', { name: 'We use cookies' });
+        const cta = page.locator('.lp-intro').getByRole('link', { name: primaryCta.name });
+        await expect(notice.getByText('We use cookies', { exact: true })).toBeFocused();
+
+        // Compare boxes in one frame: the whole button sits above the notice.
+        await expect(cta).toBeInViewport({ ratio: 1 });
+        const ctaBox = (await cta.boundingBox())!;
+        const noticeBox = (await notice.boundingBox())!;
+        expect(ctaBox.y + ctaBox.height).toBeLessThanOrEqual(noticeBox.y);
+        await cta.click({ trial: true }); // fails if anything else would take the click
+
+        // The choice is still offered, still unset, and still remembered.
+        const stored = () =>
+          page.evaluate(() => JSON.parse(localStorage.getItem('bigdays.cookieConsent.v1') ?? 'null')?.analytics ?? null);
+        expect(await stored()).toBeNull();
+        await notice.getByRole('button', { name: button }).click();
+        await expect(notice).toBeHidden();
+        expect(await stored()).toBe(choice);
+        await page.reload();
+        await expect(cta).toBeVisible();
+        await expect(notice).toBeHidden();
+
+        await cta.click();
+        await expect(page).toHaveURL(demoEnabled ? /\/app\/guests/ : /\/login$/);
+      });
+    }
+  }
 });
