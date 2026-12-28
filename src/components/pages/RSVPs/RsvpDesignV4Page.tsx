@@ -200,9 +200,8 @@ const initialState: DesignState = {
   isDesignLoaded: false,
   confirmedNoDesign: false,
   previewBackdropColor: DEFAULT_BACKDROP_COLOR,
-  // Default for a brand-new design only -- once the couple saves (even after
-  // picking "None", which also persists as ""), the LOAD_DESIGN effect below
-  // only overwrites this from a truthy saved value, so their own choice sticks.
+  // Default for a brand-new design only: loading a saved design always replaces
+  // it, so a saved "None" stays none (see applyServerDesign).
   previewBackdropImage: BACKDROP_OPTIONS.find((o) => o.label === "Ocean Horizon")?.value ?? "",
 };
 
@@ -1564,9 +1563,9 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     // The mapper resolves previewBackdropLabel (the only field the backend keeps)
     // back into image + color, so both arrive already populated here.
     if (design.previewBackdropColor) patch.previewBackdropColor = design.previewBackdropColor;
-    if (design.previewBackdropImage && !isBlob(design.previewBackdropImage)) {
-      patch.previewBackdropImage = design.previewBackdropImage;
-    }
+    // Always set: "None" and older designs without a backdrop load as "", or they
+    // would pick up the new-design default here and save it back.
+    patch.previewBackdropImage = design.previewBackdropImage && !isBlob(design.previewBackdropImage) ? design.previewBackdropImage : "";
     dispatch({ type: "LOAD_DESIGN", payload: reset ? { ...initialState, ...patch } : patch });
 
     // Keep the stored token as the BE sent it (it is saved back unchanged), but
@@ -2939,9 +2938,8 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
               {globalBackgroundType === "video" && globalBackgroundAsset && (
                 <video className="absolute inset-0 w-full h-full object-cover pointer-events-none" src={globalBackgroundAsset} autoPlay loop muted playsInline />
               )}
-              {(globalBackgroundType === "image" || globalBackgroundType === "video") && (
-                <div className="absolute inset-0 pointer-events-none" style={{ background: `rgba(15,23,42,${globalOverlay})` }} />
-              )}
+              {/* Over plain colours too: the guest page always draws it. */}
+              <div className="absolute inset-0 pointer-events-none" style={{ background: `rgba(15,23,42,${globalOverlay})` }} />
 
               {/* Blocks: no inner cap; the card edge is the viewport edge, same as preview/public */}
               <div
