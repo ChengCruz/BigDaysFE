@@ -191,7 +191,6 @@ test.describe('R-005: local pictures are kept, or the save is refused', () => {
     const s = await openDesignerV4(page);
     // Cover: a background picture on the headline block.
     await CANVAS(page).locator('[data-block-id="hl1"]').click();
-    await page.locator('[data-tour="designer-right-panel"]').getByText('Section background').click();
     await page.locator('[data-tour="designer-right-panel"] input[type=file][multiple]').first().setInputFiles(pic('cover.png'));
     await expect(STATUS(page)).toContainText(/Unsaved changes/);
     await clearPictureCache(page);

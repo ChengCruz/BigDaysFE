@@ -14,6 +14,7 @@ const FONT_OPTIONS: { label: string; value: string }[] = [
 import { ChevronDownIcon } from "@heroicons/react/solid";
 import type { RsvpBlock } from "../../../../types/rsvpDesign";
 import type { FormFieldConfig } from "../../../../api/hooks/useFormFieldsApi";
+import { CoverColours, CoverFields, CoverHeading } from "./CoverInspector";
 
 // Disabled 7 Aug 2026: manual question placement/linking retired in favour of
 // the Questions page being the only source of truth for what guests are
@@ -49,6 +50,8 @@ interface Props {
   hiddenQuestionCount?: number;
   /** A second or later guestDetails block: guests only ever see the first. */
   isDuplicateGuestDetails?: boolean;
+  /** V4 only: this headline opens the invitation, so show the grouped Cover inspector. */
+  cover?: { onOpenStyles: () => void };
 }
 
 // ── Utilities ──────────────────────────────────────────────────────────────
@@ -203,6 +206,7 @@ export function BlockEditor({
   onEditQuestions,
   hiddenQuestionCount = 0,
   isDuplicateGuestDetails = false,
+  cover,
 }: Props) {
   const [bgOpen, setBgOpen] = useState(false);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
@@ -227,9 +231,11 @@ export function BlockEditor({
   const spotlightNote = block.sectionImage ? "1 image set" : undefined;
 
   return (
-    <div className="rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden">
+    <div data-testid={cover ? "cover-inspector" : undefined}
+      className={cover ? "bg-white" : "rounded-2xl border border-gray-200 bg-white shadow-sm overflow-hidden"}>
 
       {/* ── Header ── */}
+      {cover ? <CoverHeading onRemove={() => onRemove(block.id)} /> : (
       <div className="flex items-center justify-between border-b border-gray-100 bg-gray-50 px-5 py-3.5">
         <div className="flex items-center gap-3">
           <div
@@ -253,15 +259,19 @@ export function BlockEditor({
           Remove
         </button>
       </div>
+      )}
 
-      <div className="space-y-4 p-5">
+      <div className={cover ? "space-y-5 px-5 pb-6 pt-4" : "space-y-4 p-5"}>
 
         {/* ══════════════════════════════════════════════════════════════
             CONTENT SETTINGS (block-type specific)
         ═══════════════════════════════════════════════════════════════ */}
 
         {/* ── Headline ── */}
-        {block.type === "headline" && (
+        {cover && block.type === "headline" && (
+          <CoverFields key={block.id} block={block} inputCls={inputCls} onChange={(patch) => onUpdate(block.id, patch)} />
+        )}
+        {!cover && block.type === "headline" && (
           <div className="space-y-3">
             <div className="grid grid-cols-1 gap-3">
               <Field label="Title">
@@ -932,7 +942,10 @@ export function BlockEditor({
         {/* ══════════════════════════════════════════════════════════════
             SECTION BACKGROUND (collapsible)
         ═══════════════════════════════════════════════════════════════ */}
-        <div className="space-y-2">
+        <div className={cover ? "space-y-3 border-t border-gray-100 pt-5" : "space-y-2"}>
+          {cover ? (
+            <h3 className="text-sm font-semibold text-gray-900">Cover background</h3>
+          ) : (
           <SectionHeader
             icon="🌄"
             title="Section background"
@@ -940,15 +953,16 @@ export function BlockEditor({
             open={bgOpen}
             onToggle={() => setBgOpen((o) => !o)}
           />
-          {bgOpen && (
+          )}
+          {(cover || bgOpen) && (
             <div className="rounded-xl border border-gray-100 bg-gray-50 p-3 space-y-2">
-              <label className="block cursor-pointer rounded-lg border border-dashed border-gray-300 px-3 py-2 text-center text-xs text-primary hover:border-primary transition">
+              <label className={`block cursor-pointer rounded-lg border border-dashed border-gray-300 px-3 py-2 text-center text-xs text-primary hover:border-primary transition ${cover ? "relative focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/30" : ""}`}>
                 + Upload background images
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   multiple
-                  className="hidden"
+                  className={cover ? "sr-only" : "hidden"}
                   onChange={(e) => e.target.files && onAddBackgroundImages(block.id, e.target.files)}
                 />
               </label>
@@ -960,6 +974,8 @@ export function BlockEditor({
                         <button
                           type="button"
                           onClick={() => onSetActiveBackground(block.id, img.id)}
+                          aria-label={cover ? `Use ${img.alt || "this image"} as the background` : undefined}
+                          aria-pressed={cover ? block.background?.activeImageId === img.id : undefined}
                           className={`h-14 w-20 overflow-hidden rounded-lg border-2 transition block ${
                             block.background?.activeImageId === img.id
                               ? "border-primary shadow-md"
@@ -986,6 +1002,7 @@ export function BlockEditor({
                     </div>
                     <input
                       type="range"
+                      aria-label={cover ? "Overlay strength" : undefined}
                       min={0}
                       max={0.9}
                       step={0.05}
@@ -1042,6 +1059,8 @@ export function BlockEditor({
             </div>
           )}
         </div>
+
+        {cover && <CoverColours accentColor={accentColor} onOpenStyles={cover.onOpenStyles} />}
 
       </div>
     </div>

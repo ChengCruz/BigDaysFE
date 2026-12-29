@@ -14,7 +14,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import toast from "react-hot-toast";
 import { useLocation, useNavigate } from "react-router";
-import { PencilSimple } from "@phosphor-icons/react";
+import { ArrowSquareOut, FloppyDisk, Palette, PencilSimple } from "@phosphor-icons/react";
 import { useEventContext } from "../../../context/EventContext";
 import { formatEventTime } from "../../../utils/eventUtils";
 import type { Event } from "../../../api/hooks/useEventsApi";
@@ -48,6 +48,7 @@ import { PageLoader } from "../../atoms/PageLoader";
 import { BlockEditor } from "./designer/BlockEditor";
 import { GlobalSettingsPanel, BACKDROP_OPTIONS } from "./designer/GlobalSettingsPanel";
 import { Spinner } from "../../atoms/Spinner";
+import { BrandWordmark } from "../../atoms/BrandWordmark";
 import { SharePanel } from "./designer/SharePanel";
 import { GuestPreviewModal } from "./designer/GuestPreviewModal";
 import { UnsavedDialog } from "./designer/UnsavedDialog";
@@ -2668,6 +2669,9 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   const frameBg: React.CSSProperties = view.globalBackgroundType === "color" ? { background: view.globalBackgroundColor } : { background: "linear-gradient(to bottom, #0f172a, #020617)" };
   const globalIsLight = view.globalBackgroundType === "color" && isLightColor(view.globalBackgroundColor);
   const currentSection = sectionOf(blocks, selectedId);
+  const stylesOpen = leftTab === "styles" && !leftCollapsed;
+  // The Cover inspector is for the headline that opens the invitation, nothing else.
+  const isCoverSelected = selectedBlock?.type === "headline" && blocks[0]?.id === selectedBlock.id;
   const photos: PhotoInDesign[] = blocks.flatMap((b) => {
     const where = BLOCK_LABEL[b.type] ?? b.type;
     const imgs = [...(b.type === "image" ? b.images : []), ...(b.background?.images ?? []), ...(b.sectionImage ? [b.sectionImage] : [])];
@@ -2775,13 +2779,17 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         </button>
         <div className="w-px h-6 bg-gray-200 shrink-0 hidden md:block" />
 
-        <div className="min-w-0 flex-1">
-          <p className="text-[10px] text-gray-400 uppercase tracking-widest leading-none mb-0.5 hidden md:block truncate">RSVP Designer V4</p>
-          <p className="text-sm font-semibold text-gray-800 truncate leading-tight">{event?.title ?? "Untitled event"}</p>
-          {isNarrow && <div className="mt-0.5 flex min-w-0 overflow-hidden">{statusEl}</div>}
+        <div className="hidden lg:flex shrink-0 items-center gap-2">
+          <BrandWordmark size="1.2rem" />
+          <span className="text-xs font-medium text-gray-500">Studio</span>
+          <span aria-hidden className="ml-1 h-6 w-px bg-gray-200" />
         </div>
 
-        <div className="w-px h-6 bg-gray-200 shrink-0 hidden md:block" />
+        {/* Title and status share a line once there is room, and stack until then. */}
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5 lg:flex-row lg:items-center lg:gap-2.5">
+          <p title={event?.title} className="max-w-full min-w-0 text-sm font-semibold text-gray-800 truncate leading-tight">{event?.title ?? "Untitled event"}</p>
+          <div className="flex min-w-0 max-w-full overflow-hidden lg:shrink-0">{statusEl}</div>
+        </div>
 
         {/* Undo / Redo */}
         <div className="flex items-center gap-0.5">
@@ -2795,24 +2803,34 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
           </button>
         </div>
 
-        {!isNarrow && statusEl}
+        {/* Same panel as the rail's Styles tool; phones reach it from the bottom bar. */}
+        {!isNarrow && (
+          <>
+            <div className="w-px h-6 bg-gray-200 shrink-0" />
+            <button type="button" data-testid="toolbar-styles" onClick={() => requestLeftTab("styles")} disabled={!editorReady}
+              aria-pressed={stylesOpen} aria-label="Open Styles" title="Open Styles"
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition disabled:opacity-30 disabled:cursor-not-allowed ${stylesOpen ? "bg-primary/10 text-primary" : "text-gray-500 hover:bg-gray-100 hover:text-gray-800"}`}>
+              <Palette size={18} weight={stylesOpen ? "fill" : "regular"} aria-hidden />
+            </button>
+          </>
+        )}
 
         {/* Secondary actions: inline on wide screens, in a menu on narrow ones. */}
+        <button data-tour="designer-save" onClick={() => void requestSave()} disabled={actionsDisabled}
+          className="hidden md:flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold border border-primary text-primary rounded-md hover:bg-primary/5 disabled:opacity-50 transition bg-white shrink-0">
+          {isSaving || isUploadingForSave ? <><Spinner />&nbsp;Saving...</> : <><FloppyDisk size={15} aria-hidden className="hidden lg:block" />Save draft</>}
+        </button>
+
         <button ref={previewButtonRef} onClick={openPreview} disabled={!editorReady}
           className="hidden md:flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 rounded-md text-gray-600 hover:border-primary hover:text-primary transition bg-white shrink-0">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
+          <svg className="hidden lg:block" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>
           Preview
         </button>
 
         <button onClick={openSharePanel}
           className="hidden md:flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-gray-200 rounded-md text-gray-600 hover:border-emerald-400 hover:text-emerald-600 transition bg-white shrink-0">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
+          <svg className="hidden lg:block" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
           {liveVersion != null ? "View live" : "Share"}
-        </button>
-
-        <button data-tour="designer-save" onClick={() => void requestSave()} disabled={actionsDisabled}
-          className="hidden md:flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold border border-primary text-primary rounded-md hover:bg-primary/5 disabled:opacity-50 transition bg-white shrink-0">
-          {isSaving || isUploadingForSave ? <><Spinner />&nbsp;Saving...</> : "Save draft"}
         </button>
 
         <div className="relative md:hidden shrink-0">
@@ -2837,7 +2855,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
         {/* Main action: save the draft, publish exactly that version, then show the link. */}
         <button onClick={requestPublish} disabled={actionsDisabled || isPublishing || isRetryingPublish}
           className="hidden md:flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-primary text-white rounded-md hover:bg-primary/90 disabled:opacity-50 transition shadow-sm shrink-0">
-          {isPublishing || isRetryingPublish ? <><Spinner />&nbsp;Publishing...</> : "Publish & Share"}
+          {isPublishing || isRetryingPublish ? <><Spinner />&nbsp;Publishing...</> : <><ArrowSquareOut size={15} aria-hidden className="hidden lg:block" />Publish &amp; Share</>}
         </button>
       </header>
 
@@ -3244,6 +3262,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
                   onReplaceImage={replaceImageForBlock} onAppendImages={appendImagesToBlock}
                   onApplyQuestion={applyQuestionToBlock}
                   onEditQuestions={() => openQuestions()}
+                  cover={isCoverSelected ? { onOpenStyles: () => requestLeftTab("styles") } : undefined}
                   hiddenQuestionCount={hiddenQuestionCount}
                   isDuplicateGuestDetails={selectedBlock.type === "guestDetails" && selectedBlock.id !== firstGuestDetailsBlockId} />
               ) : (

@@ -192,6 +192,64 @@ test.describe('Moving around the invitation', () => {
   });
 });
 
+test.describe('Cover inspector', () => {
+  const RIGHT = (page: Page) => page.locator('[data-tour="designer-right-panel"]');
+  const COVER = (page: Page) => page.getByTestId('cover-inspector');
+  const pick = async (page: Page, id: string) => {
+    await CANVAS(page).locator(`[data-block-id="${id}"]`).click();
+    if (isNarrow(page) && !(await page.getByTestId('properties-sheet').isVisible())) await page.getByTestId('tab-properties').click();
+  };
+
+  test('edits and saves the existing headline fields only', async ({ page }) => {
+    const s = await openDesignerV4(page);
+    await pick(page, 'hl1');
+    const cover = COVER(page);
+    await expect(cover.getByRole('heading', { name: 'Cover', exact: true })).toBeVisible();
+    await expect(cover.getByText('Font', { exact: true })).toHaveCount(0);
+    await cover.getByLabel('Title', { exact: true }).fill('Aisha & Wei Ming');
+    await cover.getByLabel('Invitation message').fill('We invite you to celebrate our wedding');
+    // Arrow keys move the alignment, and Delete there never removes the cover.
+    await cover.getByRole('radio', { name: 'Center' }).focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(cover.getByRole('radio', { name: 'Right' })).toBeChecked();
+    await page.keyboard.press('Delete');
+    await expect(CANVAS(page).locator('[data-block-id="hl1"]')).toContainText('Aisha & Wei Ming');
+
+    if (isNarrow(page)) await page.getByRole('button', { name: 'Close properties' }).click();
+    const design = await save(page, s, 1);
+    expect(design.blocks[0]).toMatchObject({
+      id: 'hl1', type: 'headline', title: 'Aisha & Wei Ming', subtitle: 'We invite you to celebrate our wedding', align: 'right', accentClass: 'text-white',
+    });
+    expect(design.blocks).toHaveLength(DEFAULT_BLOCKS.length);
+  });
+
+  test('only the opening headline gets it', async ({ page }) => {
+    await openDesignerV4(page, { blocks: [...DEFAULT_BLOCKS.slice(0, 2), { id: 'hl2', type: 'headline', title: 'Our day', align: 'center' }, ...DEFAULT_BLOCKS.slice(2)] });
+    await pick(page, 'hl1');
+    await expect(COVER(page)).toBeVisible();
+    if (isNarrow(page)) await page.getByRole('button', { name: 'Close properties' }).click();
+    await pick(page, 'hl2');
+    await expect(RIGHT(page).getByText('Editing block')).toBeVisible();
+    await expect(COVER(page)).toHaveCount(0);
+  });
+
+  test('its Styles shortcut and the toolbar palette open the same panel', async ({ page }) => {
+    await openDesignerV4(page);
+    await pick(page, 'hl1');
+    await COVER(page).getByRole('button', { name: 'Edit in Styles' }).click();
+    await expect(page.getByTestId('styles-panel')).toBeVisible();
+    if (!isNarrow(page)) {
+      await page.getByTestId('left-tab-blocks').click();
+      await expect(page.getByTestId('styles-panel')).toHaveCount(0);
+      await page.getByTestId('toolbar-styles').click();
+      await expect(page.getByTestId('styles-panel')).toBeVisible();
+      await expect(page.getByTestId('toolbar-styles')).toHaveAttribute('aria-pressed', 'true');
+    }
+    await expect(STATUS(page)).toContainText(/Draft saved v3/);
+    await expect(UNDO(page)).toBeDisabled();
+  });
+});
+
 test('a page setting can be undone', async ({ page }) => {
   test.skip(isNarrow(page), 'device widths are in the desktop canvas bar');
   await openDesignerV4(page);
