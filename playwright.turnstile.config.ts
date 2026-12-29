@@ -4,6 +4,7 @@
 // specs run against a second dev server on 5198 started with Cloudflare's public
 // always-pass TEST site key. Process env VITE_ vars override .env.test.
 //   npx playwright test -c playwright.turnstile.config.ts --workers=2 --trace off --reporter=line
+import { userInfo } from 'node:os';
 import { defineConfig, devices } from '@playwright/test';
 
 const PORT = 5198;
@@ -29,7 +30,12 @@ export default defineConfig({
       name: 'desktop',
       use: {
         ...devices['Desktop Chrome'],
-        channel: process.env.CI ? undefined : 'msedge',
+        // Each Edge launch counts as a failed logon for the Codex sandbox account and
+        // locks it after 10 (error 1909), so use bundled Chromium there. USERNAME still says User in the sandbox.
+        channel:
+          process.env.CI || userInfo().username.startsWith('CodexSandbox')
+            ? undefined
+            : 'msedge',
         viewport: { width: 1280, height: 720 },
       },
     },

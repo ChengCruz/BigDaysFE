@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { userInfo } from 'node:os';
 import { defineConfig, devices } from '@playwright/test';
 
 function getReportFolder(): string {
@@ -30,7 +31,12 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         // GitHub Actions installs bundled Chromium; keep Edge for local runs.
-        channel: process.env.CI ? undefined : 'msedge',
+        // Each Edge launch counts as a failed logon for the Codex sandbox account and
+        // locks it after 10 (error 1909), so use bundled Chromium there. USERNAME still says User in the sandbox.
+        channel:
+          process.env.CI || userInfo().username.startsWith('CodexSandbox')
+            ? undefined
+            : 'msedge',
         viewport: { width: 1280, height: 720 },
       },
     },
