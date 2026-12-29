@@ -22,6 +22,8 @@ export interface Event {
   rsvpDueDate?: string | null;
   isExpired?: boolean;
   guestDataPurgedAt?: string | null;
+  /** Which RSVP designer the event uses. Anything the server does not call 4 is the old one. */
+  designerVersion?: 3 | 4;
   /** GUID of the owning user, used by admins to tell whose event this is. */
   ownerGuid?: string;
   raw?: ApiEvent;
@@ -41,6 +43,7 @@ function toEvent(e: ApiEvent): Event {
     rsvpDueDate: e.rsvpDueDate,
     isExpired: e.isExpired,
     guestDataPurgedAt: e.guestDataPurgedAt,
+    designerVersion: e.designerVersion === 4 ? 4 : 3,
     ownerGuid: e.userGuid,
     raw: e,
   };

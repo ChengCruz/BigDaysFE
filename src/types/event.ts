@@ -17,4 +17,6 @@ export interface ApiEvent {
   isExpired?: boolean;
   /** Set once the 90-day guest data purge has run for this event. */
   guestDataPurgedAt?: string | null;
+  /** Which RSVP designer and guest form the event uses: 4 = new, 3 or missing = old. */
+  designerVersion?: number;
 }

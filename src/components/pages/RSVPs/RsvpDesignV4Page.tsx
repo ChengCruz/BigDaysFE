@@ -2449,7 +2449,7 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
   const publishVersion = async (ver: number): Promise<boolean> => {
     setPublishingVersion(ver);
     try {
-      const res = await publishDesignAsync({ version: ver });
+      const res = await publishDesignAsync({ version: ver, designerVersion: 4 });
       // A resolved request is not a published design: the answer has to say so.
       if (!isConfirmedPublish(res)) throw new Error(envelopeError(res) || "The server did not confirm the publish.");
       if (!aliveRef.current) return true;

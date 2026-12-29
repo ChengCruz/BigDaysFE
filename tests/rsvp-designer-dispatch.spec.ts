@@ -3,13 +3,13 @@
  *
  *   designerVersion 4            => /app/rsvps/designer-v4
  *   designerVersion 3 or missing => /app/rsvps/designer-v3 (existing events)
- *   HTTP 404 (confirmed no design) => /app/rsvps/designer-v4 (new event)
+ *   HTTP 404 (confirmed no design) => the event's own designerVersion decides
  *   anything else that fails to load => error + Retry, NO navigation
  *
  * A v3 event must never be sent to v4 because a request failed.
  */
 import { test, expect, type Page, type Route } from '@playwright/test';
-import { gotoAuthenticated, MOCK_DASHBOARD, MOCK_EVENT_GUID } from './helpers';
+import { gotoAuthenticated, serveEventOnNewDesigner, MOCK_DASHBOARD, MOCK_EVENT, MOCK_EVENT_GUID } from './helpers';
 
 type Mode = '404' | '500' | 'abort' | '403' | 'v3' | 'v4' | 'missing' | 'envelope-fail';
 
@@ -75,8 +75,24 @@ const V4_MARK = (page: Page) => page.getByText('RSVP Designer V4').first();
 const path = (page: Page) => new URL(page.url()).pathname;
 
 test.describe('Designer dispatcher: which designer opens', () => {
-  test('confirmed 404 (a new event) opens v4', async ({ page }) => {
+  test('no design, event on the old designer (every event made before v4) opens v3', async ({ page }) => {
     await setup(page, '404');
+    await page.goto('/app/rsvps/designer');
+    await expect(page).toHaveURL(/\/app\/rsvps\/designer-v3$/);
+    await expect(V3_MARK(page)).toBeAttached({ timeout: 15_000 });
+  });
+
+  test('no design and the events list failed: error, no guess', async ({ page }) => {
+    await setup(page, '404');
+    await page.route(/GetEventsListByUser/i, (route) => route.fulfill({ status: 500, json: { isSuccess: false } }));
+    await page.goto('/app/rsvps/designer');
+    await expect(page.getByTestId('designer-dispatch-error')).toBeVisible({ timeout: 30_000 });
+    expect(path(page)).toBe('/app/rsvps/designer');
+  });
+
+  test('no design, event on the new designer opens v4', async ({ page }) => {
+    await setup(page, '404');
+    await serveEventOnNewDesigner(page);
     await page.goto('/app/rsvps/designer');
     await expect(page).toHaveURL(/\/app\/rsvps\/designer-v4$/);
     await expect(V4_MARK(page)).toBeAttached({ timeout: 15_000 });
@@ -190,8 +206,96 @@ test.describe('Designer dispatcher: cache reuse and guards', () => {
     await expect(page).toHaveURL(/\/app\/rsvps\/designer-v3$/);
   });
 
+  test('a failed load at /designer-v3 opens no editor, and Retry opens the saved design', async ({ page }) => {
+    const srv = await setup(page, '500');
+    await page.goto('/app/rsvps/designer-v3');
+    await expect(page.getByTestId('designer-dispatch-error')).toBeVisible({ timeout: 20_000 });
+    await expect(V3_MARK(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /save|publish/i })).toHaveCount(0);
+
+    srv.mode = 'v3';
+    await page.getByTestId('designer-dispatch-error').getByRole('button', { name: 'Retry' }).click();
+    await expect(V3_MARK(page)).toBeAttached({ timeout: 15_000 });
+    await expect(page.getByText('Save the date').first()).toBeAttached();
+    expect(path(page)).toBe('/app/rsvps/designer-v3');
+    expect(srv.posts).toEqual([]);
+  });
+
+  test('switching from a v4 event to a v3 event inside the designer opens v3', async ({ page }) => {
+    test.skip((page.viewportSize()?.width ?? 0) < 1024, 'the event switcher sits in the desktop navbar');
+    const OTHER = '22222222-2222-2222-2222-222222222222';
+    const srv = await setup(page, 'v4');
+    await page.route(/__mock_api__\/event\/GetEventsListByUser/i, (route) => route.fulfill({
+      status: 200,
+      json: { isSuccess: true, data: [
+        { ...MOCK_EVENT, designerVersion: 4 },
+        { ...MOCK_EVENT, eventID: 2, eventGuid: OTHER, eventName: 'Old Designer Wedding', slug: 'old-designer', designerVersion: 3 },
+      ] },
+    }));
+    await page.route(new RegExp(`/RsvpDesign/${OTHER}/design$`, 'i'), (route) => route.request().method() === 'GET'
+      ? route.fulfill({ status: 200, json: { isSuccess: true, data: { ...design('v3'), eventGuid: OTHER } } })
+      : route.fallback());
+    await page.goto('/app/rsvps/designer');
+    await expect(V4_MARK(page)).toBeAttached({ timeout: 15_000 });
+
+    // The designer covers the app shell, so drive the shell's switcher directly.
+    await page.locator('button[aria-haspopup="listbox"]').first().dispatchEvent('click');
+    await page.getByRole('option').filter({ hasText: 'Old Designer Wedding' }).getByRole('button').dispatchEvent('click');
+
+    await expect(page).toHaveURL(/\/app\/rsvps\/designer-v3$/, { timeout: 15_000 });
+    await expect(V3_MARK(page)).toBeAttached({ timeout: 15_000 });
+    await expect(V4_MARK(page)).toHaveCount(0);
+    expect(srv.posts).toEqual([]);
+  });
+
+  test('switching between two cached v3 events never carries one invitation into the other', async ({ page }) => {
+    test.skip((page.viewportSize()?.width ?? 0) < 1024, 'the event switcher sits in the desktop navbar');
+    const B = '22222222-2222-2222-2222-222222222222';
+    const titled = (guid: string, title: string) => {
+      const d = design('v3');
+      return { ...d, eventGuid: guid, design: { ...d.design, blocks: [{ ...d.design.blocks[0], title }] } };
+    };
+    await setup(page, 'v3');
+    const saved: { url: string; body: string }[] = [];
+    await page.route(/__mock_api__\/event\/GetEventsListByUser/i, (route) => route.fulfill({
+      status: 200,
+      json: { isSuccess: true, data: [
+        { ...MOCK_EVENT, designerVersion: 3 },
+        { ...MOCK_EVENT, eventID: 2, eventGuid: B, eventName: 'Second Wedding', slug: 'second', designerVersion: 3 },
+      ] },
+    }));
+    await page.route(/\/RsvpDesign\/[^/]+\/design$/i, (route) => {
+      const url = route.request().url();
+      const data = url.includes(B) ? titled(B, 'B headline') : titled(MOCK_EVENT_GUID, 'A headline');
+      if (route.request().method() === 'POST') saved.push({ url, body: route.request().postData() ?? '' });
+      return route.fulfill({ status: 200, json: { isSuccess: true, data } });
+    });
+    const switchTo = async (title: string) => {
+      await page.locator('button[aria-haspopup="listbox"]').first().dispatchEvent('click');
+      await page.getByRole('option').filter({ hasText: title }).getByRole('button').dispatchEvent('click');
+    };
+    await page.goto('/app/rsvps/designer-v3');
+    await expect(page.getByText('A headline').first()).toBeAttached({ timeout: 15_000 });
+    await switchTo('Second Wedding');
+    await expect(page.getByText('B headline').first()).toBeAttached({ timeout: 15_000 });
+    // Both designs are cached from here on.
+    await switchTo('Test Wedding');
+    await expect(page.getByText('A headline').first()).toBeAttached({ timeout: 15_000 });
+    await expect(page.getByText('B headline')).toHaveCount(0);
+    await switchTo('Second Wedding');
+    await expect(page.getByText('B headline').first()).toBeAttached({ timeout: 15_000 });
+    await expect(page.getByText('A headline')).toHaveCount(0);
+
+    await page.getByRole('button', { name: /^save/i }).first().click();
+    await expect.poll(() => saved.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    expect(saved[0].url).toContain(B);
+    expect(saved[0].body).toContain('B headline');
+    expect(saved[0].body).not.toContain('A headline');
+  });
+
   test('a v4 save sends designerVersion 4 at the top level', async ({ page }) => {
     const srv = await setup(page, '404');
+    await serveEventOnNewDesigner(page);
     await page.goto('/app/rsvps/designer');
     await expect(V4_MARK(page)).toBeAttached({ timeout: 15_000 });
     // The Save draft toolbar button is visible on every width (bottom action row on phones).
@@ -212,6 +316,7 @@ test.describe('Designer links go through the dispatcher', () => {
   test('Home "Create invitation" lands on the designer via the dispatcher', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('uiMode', 'couple'));
     await setup(page, '404', '/app/dashboard');
+    await serveEventOnNewDesigner(page);
     await page.route('**/__mock_api__/**', async (route) => {
       if (/\/Dashboard\/Summary\//i.test(route.request().url())) {
         const rsvpStats = { ...MOCK_DASHBOARD.rsvpStats, totalRsvpsReceived: 0, comingCount: 0, notComingCount: 0, pendingCount: 0, totalGuestsConfirmed: 0 };
@@ -221,7 +326,8 @@ test.describe('Designer links go through the dispatcher', () => {
       return route.fallback();
     });
     await page.reload();
-    await page.getByRole('button', { name: /Create invitation/ }).click();
-    await expect(page).toHaveURL(/\/app\/rsvps\/designer-v4$/);
+    // The designer opens in its own tab. That tab has no mocks, so only its address is checked.
+    const [opened] = await Promise.all([page.waitForEvent('popup'), page.getByRole('button', { name: /Create invitation/ }).click()]);
+    expect(new URL(opened.url()).pathname).toBe('/app/rsvps/designer');
   });
 });

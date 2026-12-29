@@ -32,7 +32,7 @@ async function open(page: Page, save?: (s: Srv) => Reply | null, publish?: Reply
       const r = save?.(s);
       if (r) return fulfil(route, r);
     }
-    if (/\/RsvpDesign\/[^/]+\/design\/\d+\/publish$/i.test(url) && req.method() === 'PUT') {
+    if (/\/RsvpDesign\/[^/]+\/design\/\d+\/publish(?:\?|$)/i.test(url) && req.method() === 'PUT') {
       counts.publishes += 1;
       if (publish) return fulfil(route, publish);
     }

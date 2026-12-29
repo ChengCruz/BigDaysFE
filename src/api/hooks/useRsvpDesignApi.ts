@@ -10,6 +10,7 @@ import type {
 import { mapToBackendPayload, mapToFrontendDesign } from "../../utils/rsvpDesignMapper";
 import { trackAction } from "../../utils/analytics";
 import { envelopeError, isSuccessEnvelope } from "../../utils/apiEnvelope";
+import { DESIGNER_MISMATCH_MESSAGE, isDesignerMismatch } from "../../utils/designerMismatch";
 
 /**
  * Why loading the saved design failed. The designer must tell these apart from
@@ -231,12 +232,15 @@ export function useSaveRsvpDesign(eventGuid: string) {
 export function usePublishRsvpDesign(eventGuid: string) {
   const qc = useQueryClient();
 
-  return useMutation<ApiRsvpDesignResponse, Error, { version: number }>({
-    mutationFn: async ({ version }) => {
-      const response = await client.put(
-        RsvpDesignEndpoints.publish(eventGuid, version),
-        {}
-      );
+  // designerVersion: the designer publishing (the v4 designer passes 4). Omitted = the old one.
+  return useMutation<ApiRsvpDesignResponse, Error, { version: number; designerVersion?: number }>({
+    mutationFn: async ({ version, designerVersion }) => {
+      const response = await client
+        .put(RsvpDesignEndpoints.publish(eventGuid, version), {}, designerVersion ? { params: { designerVersion } } : undefined)
+        .catch((error: unknown) => {
+          // Known not to have happened, unlike other failed requests.
+          throw isDesignerMismatch(error) ? new RsvpDesignWriteError("refused", DESIGNER_MISMATCH_MESSAGE) : error;
+        });
       // Publish answers HTTP 200 even when it refused (ApiResponse<bool> with
       // isSuccess:false), so a resolved request is not a published design.
       // Only { isSuccess: true, data: true } counts; anything else throws

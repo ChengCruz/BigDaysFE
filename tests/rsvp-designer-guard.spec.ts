@@ -11,7 +11,7 @@
  * PUT .../design/{v}/publish answers HTTP 200 even when it refuses.
  */
 import { test, expect, type Page, type Route } from '@playwright/test';
-import { gotoAuthenticated, MOCK_EVENT_GUID } from './helpers';
+import { gotoAuthenticated, serveEventOnNewDesigner, MOCK_EVENT_GUID } from './helpers';
 
 type GetMode = 'ok' | '500' | 'abort' | '403' | '404' | 'envelope-fail';
 
@@ -68,6 +68,7 @@ async function openDesigner(page: Page, init: Partial<Srv> = {}) {
   };
 
   await gotoAuthenticated(page, '/app/events');
+  await serveEventOnNewDesigner(page);
   await page.route('**/__mock_api__/**', async (route: Route) => {
     const url = route.request().url();
     const method = route.request().method();
@@ -90,7 +91,7 @@ async function openDesigner(page: Page, init: Partial<Srv> = {}) {
       srv.getMode = 'ok';
       return route.fulfill({ status: 200, json: { isSuccess: true, data: design(srv.version, srv.withAttendance, srv.updatedAt) } });
     }
-    const pub = url.match(/\/RsvpDesign\/[^/]+\/design\/(\d+)\/publish$/i);
+    const pub = url.match(/\/RsvpDesign\/[^/]+\/design\/(\d+)\/publish(?:\?|$)/i);
     if (pub && method === 'PUT') {
       srv.publishes.push(Number(pub[1]));
       return srv.publishOk

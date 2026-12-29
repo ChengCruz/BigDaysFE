@@ -40,7 +40,7 @@ test.describe('R-009: refused vs unknown publish outcome', () => {
 
   test('network error: says it could not be confirmed, never "not updated"', async ({ page }) => {
     const s = await openDesignerV4(page);
-    await page.route('**/design/*/publish', (route) => route.abort('connectionreset'));
+    await page.route('**/design/*/publish?designerVersion=4', (route) => route.abort('connectionreset'));
     await publish(page);
     await expect(DETAIL(page)).toContainText(UNKNOWN);
     await expect(DETAIL(page)).not.toContainText(NOT_UPDATED);
@@ -50,7 +50,7 @@ test.describe('R-009: refused vs unknown publish outcome', () => {
 
   test('HTTP 500: says it could not be confirmed', async ({ page }) => {
     await openDesignerV4(page);
-    await page.route('**/design/*/publish', (route) => route.fulfill({ status: 500, json: { isSuccess: false, message: 'boom' } }));
+    await page.route('**/design/*/publish?designerVersion=4', (route) => route.fulfill({ status: 500, json: { isSuccess: false, message: 'boom' } }));
     await publish(page);
     await expect(DETAIL(page)).toContainText(UNKNOWN);
     await expect(DETAIL(page)).not.toContainText(NOT_UPDATED);
@@ -67,7 +67,7 @@ test.describe('R-009: refused vs unknown publish outcome', () => {
     let gets = 0;
     page.on('request', (r) => { if (r.method() === 'GET' && /RsvpDesign\/[^/]+\/design$/i.test(new URL(r.url()).pathname)) gets += 1; });
     // The publish lands on the server, but the reply is lost.
-    await page.route('**/design/*/publish', async (route) => {
+    await page.route('**/design/*/publish?designerVersion=4', async (route) => {
       const v = Number(new URL(route.request().url()).pathname.match(/design\/(\d+)\/publish/)?.[1]);
       s.live = v;
       await route.abort('connectionreset');

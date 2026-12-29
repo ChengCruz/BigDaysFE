@@ -5,6 +5,7 @@ import { decodeJwt } from "../utils/jwtUtils";
 import { AuthEndpoints } from "./endpoints";
 import { installDemoAdapter } from "../demo";
 import { reportApiFailure } from "../utils/maintenance";
+import { announceDesignerMismatch } from "../utils/designerMismatch";
 
 declare module "axios" {
   interface AxiosRequestConfig {
@@ -80,6 +81,7 @@ client.interceptors.response.use(
   res => res,
   async error => {
     reportApiFailure(error);
+    announceDesignerMismatch(error);
     const original = error.config;
 
     // Only attempt refresh on 401, and not for the refresh/login endpoints

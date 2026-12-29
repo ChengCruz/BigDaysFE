@@ -3,12 +3,14 @@
  * Covers: page load, toolbar actions, block management, share link, preview modal.
  */
 import { test, expect } from '@playwright/test';
-import { gotoAuthenticated, mockApi, setMockAuth } from './helpers';
+import { gotoAuthenticated, mockApi, serveEventOnNewDesigner, setMockAuth } from './helpers';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 async function gotoDesigner(page: Parameters<typeof gotoAuthenticated>[0]) {
-  await gotoAuthenticated(page, '/app/rsvps/designer');
+  await gotoAuthenticated(page, '/app/events');
+  await serveEventOnNewDesigner(page);
+  await page.goto('/app/rsvps/designer');
 }
 
 // ── Page load ─────────────────────────────────────────────────────────────────
