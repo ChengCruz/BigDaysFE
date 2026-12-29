@@ -6,6 +6,7 @@ import { Toaster } from "react-hot-toast";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ErrorBoundary } from "./components/atoms/ErrorBoundary.tsx";
+import { initErrorReporting } from "./utils/errorReporting";
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -17,6 +18,10 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Before the first render, so a crash while mounting is reported too. A no-op
+// unless VITE_ERROR_DSN is set.
+initErrorReporting();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

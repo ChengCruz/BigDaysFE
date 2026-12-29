@@ -7,6 +7,10 @@ import { useUserByGuidApi } from "../../../api/hooks/useUsersApi";
 import { useSendSupportMessage, type ContactType } from "../../../api/hooks/useContactApi";
 import TurnstileWidget from "../../molecules/TurnstileWidget";
 import { isTurnstileEnabled } from "../../../utils/turnstile";
+import { useUiMode } from "../../../context/UiModeContext";
+import { getLastApiFailure } from "../../../api/telemetry";
+import { APP_VERSION } from "../../../utils/appVersion";
+import { buildSupportFooter } from "../../../utils/supportDiagnostics";
 
 const TYPES: { value: ContactType; label: string }[] = [
   { value: "Bug Report", label: "Bug Report" },
@@ -44,6 +48,7 @@ export default function ContactSupportPage() {
   const { user, userGuid } = useAuth();
   const { data: profile } = useUserByGuidApi(userGuid ?? "");
   const sendMessage = useSendSupportMessage();
+  const { mode } = useUiMode();
 
   const email = user?.email ?? "";
 
@@ -91,7 +96,18 @@ export default function ContactSupportPage() {
         module: isBug ? module : undefined,
         name: name.trim(),
         phone: phone.trim() || undefined,
-        message: message.trim(),
+        // Diagnostics go on the sent copy only, so the textarea never shows them
+        // and a retry after a failed send does not append them twice. Read at
+        // send time so "Last error" is the latest one, not the one at page load.
+        message:
+          message.trim() +
+          buildSupportFooter({
+            appVersion: APP_VERSION,
+            uiMode: mode,
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            lastFailure: getLastApiFailure(),
+            now: Date.now(),
+          }),
         captchaToken: captchaToken ?? undefined,
       });
       toast.success("Thanks! Your message has been sent. We'll be in touch.");
@@ -209,6 +225,9 @@ export default function ContactSupportPage() {
             }
             className={`${fieldClass} resize-y min-h-[140px] leading-relaxed`}
           />
+          <p className="mt-1.5 text-xs text-text/50 dark:text-white/40">
+            We'll add a few details, like the app version and your screen size, to help us look into it.
+          </p>
         </div>
 
         {isTurnstileEnabled && (

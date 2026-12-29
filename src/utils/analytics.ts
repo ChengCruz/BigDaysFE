@@ -8,7 +8,13 @@
 // which is the case for local, test and Playwright builds. That is deliberate:
 // nothing should have to guard its own trackEvent call.
 
+import { APP_VERSION } from "./appVersion";
 import { getAnalyticsConsent } from "./cookieConsent";
+import { scrubPagePath } from "./routeTemplates";
+
+// normalizePath moved to routeTemplates.ts, next to the other scrubbers the
+// error tracker shares; re-exported so existing imports keep working.
+export { normalizePath } from "./routeTemplates";
 
 type GtagArguments = [command: string, ...args: unknown[]];
 
@@ -97,6 +103,9 @@ function debugMode(): boolean {
 // ─── Ambient context ────────────────────────────────────────────────────────
 //
 // Two things every event should carry, neither of which the call site knows.
+// (A third, `app_version`, is a build constant and is added in trackEvent and
+// trackPageView directly, so a regression can be pinned to the deploy that
+// introduced it.)
 //
 // `ui_mode` matters more than it looks: couple and planner mode render
 // different components on the SAME routes (routes.tsx swaps Couple* pages in),
@@ -155,34 +164,43 @@ export function setAnalyticsUser(userId: string | null): void {
   applyUserId();
 }
 
-const GUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INT_SEGMENT = /^\d+$/;
-
 /**
- * Replaces identifier segments with ":id" so we report the route template rather
- * than the row it pointed at — `/app/events/8f3a…/edit` becomes
- * `/app/events/:id/edit`. Authenticated paths embed event and guest GUIDs, and
- * those are our users' data, not ours to hand to Google.
+ * Fire a GA4 event. Safe to call unconditionally; no-ops without a measurement id.
+ *
+ * `page_location` is set on every event, not just page views. Left out, gtag.js
+ * fills it in from document.location — the full address, query string included.
+ * Events fire on pages whose page view we deliberately never send:
+ * `rsvp_form_viewed` and `rsvp_submitted` run on `/rsvp/submit/<token>?event=<guid>`,
+ * so the invite token and event id would reach Google that way instead.
  */
-export function normalizePath(pathname: string): string {
-  return pathname
-    .split("/")
-    .map((segment) =>
-      GUID_SEGMENT.test(segment) || INT_SEGMENT.test(segment) ? ":id" : segment,
-    )
-    .join("/");
-}
-
-/** Fire a GA4 event. Safe to call unconditionally; no-ops without a measurement id. */
 export function trackEvent(name: string, params: Record<string, unknown> = {}): void {
   if (!measurementId) return;
   ensureInitialized(measurementId);
+  const pageLocation = scrubbedPageLocation();
+  rememberPageLocation(pageLocation);
   window.gtag?.("event", name, {
     send_to: measurementId,
     debug_mode: debugMode(),
     ...ambient,
+    app_version: APP_VERSION,
+    page_location: pageLocation,
     ...params,
   });
+}
+
+/** The current page as origin + route template: no ids, no tokens, no query string. */
+function scrubbedPageLocation(): string {
+  return `${window.location.origin}${scrubPagePath(window.location.pathname)}`;
+}
+
+/**
+ * Also sets the scrubbed address as gtag's global default. The events gtag.js
+ * sends on its own (engagement time when the tab is hidden, and whatever
+ * Enhanced Measurement is switched on for the property) never pass through
+ * trackEvent, so the per-event parameter above cannot cover them.
+ */
+function rememberPageLocation(pageLocation: string): void {
+  window.gtag?.("set", { page_location: pageLocation });
 }
 
 /**
@@ -230,15 +248,24 @@ export function trackEventOnce(name: string, params: Record<string, unknown> = {
   trackEvent(name, params);
 }
 
-/** Route-change pageview. `pathname` is normalized here, not by the caller. */
+/**
+ * Route-change pageview. `pathname` is normalized here, not by the caller.
+ *
+ * scrubPagePath is normalizePath plus the guest-link templating. GoogleAnalytics
+ * already skips /rsvp/* pages, so for every path it does send the two give the
+ * same result; the extra layer is for the paths its case-sensitive prefix check
+ * misses (React Router also serves `/RSVP/submit/<token>`).
+ */
 export function trackPageView(pathname: string): void {
   if (!measurementId) return;
-  const path = normalizePath(pathname);
+  const path = scrubPagePath(pathname);
   ensureInitialized(measurementId);
+  rememberPageLocation(`${window.location.origin}${path}`);
   window.gtag?.("event", "page_view", {
     send_to: measurementId,
     debug_mode: debugMode(),
     ...ambient,
+    app_version: APP_VERSION,
     page_title: document.title,
     page_location: `${window.location.origin}${path}`,
     page_path: path,

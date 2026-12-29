@@ -1,5 +1,11 @@
 // src/utils/jwtUtils.ts
 
+import { reportError } from './errorReporting';
+
+// decodeJwt runs on every AuthProvider render, so a bad stored token would
+// otherwise report the same failure dozens of times per page load.
+let decodeFailureReported = false;
+
 interface JwtPayload {
   sub?: string;
   email?: string;
@@ -50,7 +56,18 @@ export function decodeJwt(token: string): JwtPayload | null {
     const decoded = JSON.parse(atob(padded));
     return decoded;
   } catch (error) {
-    console.error('Failed to decode JWT:', error);
+    // Report a fresh error carrying only the error's name. Never the token (a
+    // live credential), and not the original error either: V8's JSON.parse
+    // message quotes the input, which here is the decoded payload (email etc.).
+    if (!decodeFailureReported) {
+      decodeFailureReported = true;
+      const name = error instanceof Error ? error.name : typeof error;
+      reportError(new Error(`Failed to decode JWT (${name})`), {
+        source: 'jwt_decode',
+        level: 'warning',
+        fingerprint: ['jwt_decode'],
+      });
+    }
     return null;
   }
 }
