@@ -13,6 +13,7 @@ import {
   useCreateTransaction,
   useUpdateTransaction,
 } from "../../../api/hooks/useTransactionApi";
+import { useFormAbandonTracking } from "../../../utils/useFormAbandonTracking";
 
 /** Returns YYYY-MM-DD in the user's local timezone (safe for <input type="date">). */
 function toLocalDateString(d: Date): string {
@@ -99,6 +100,27 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
     setRemarks("");
   };
 
+  // Analytics only (form_abandoned): any field changed from what the effect
+  // above loads (an existing transaction, or the blank form dated today).
+  const isDirty = (() => {
+    const t = transaction;
+    const loadedDate = (value?: string | null) => (value ? toLocalDateString(new Date(value)) : "");
+    return (
+      type !== (t ? t.type : TransactionType.Debit) ||
+      transactionName !== (t ? t.transactionName : "") ||
+      amount !== (t ? t.amount.toString() : "") ||
+      transactionDate !== (t ? loadedDate(t.transactionDate) : toLocalDateString(new Date())) ||
+      category !== (t ? t.category : TransactionCategory.Others) ||
+      vendorName !== (t?.vendorName || "") ||
+      vendorContact !== (t?.vendorContact || "") ||
+      paymentStatus !== (t ? t.paymentStatus || PaymentStatus.Paid : PaymentStatus.Paid) ||
+      dueDate !== (t ? loadedDate(t.dueDate) : "") ||
+      referenceId !== (t?.referenceId || "") ||
+      remarks !== (t?.remarks || "")
+    );
+  })();
+  const { markSaved } = useFormAbandonTracking("budget", "transaction_form", { open: isOpen, isDirty });
+
   const validate = (): boolean => {
     const newErrors: Record<string, string> = {};
 
@@ -157,6 +179,7 @@ export const TransactionFormModal: React.FC<TransactionFormModalProps> = ({
       } else {
         await createTransaction.mutateAsync(transactionData);
       }
+      markSaved();
       onClose();
     } catch (error) {
       console.error("Failed to save transaction:", error);

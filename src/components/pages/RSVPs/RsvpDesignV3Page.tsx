@@ -43,6 +43,7 @@ import { PageLoader } from "../../atoms/PageLoader";
 import { BlockEditor } from "./designer/BlockEditor";
 import { GlobalSettingsPanel, BACKDROP_OPTIONS } from "./designer/GlobalSettingsPanel";
 import { Spinner } from "../../atoms/Spinner";
+import { useFormAbandonTracking } from "../../../utils/useFormAbandonTracking";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -966,6 +967,22 @@ export default function RsvpDesignV3Page() {
 
   const { pushSnapshot, undo, redo, canUndo, canRedo } = useUndoRedo(state, dispatch);
 
+  // ── Analytics only (form_abandoned) ───────────────────────────────────────
+  // Unsaved changes = the design differs from what was loaded or last saved.
+  // Selection, version and the loaded flag are not part of the design. Only
+  // observes; the save flow and the "Unsaved" badge are unchanged.
+  const designFingerprint = useMemo(
+    () => JSON.stringify([blocks, globalBackgroundType, globalBackgroundAsset, globalBackgroundColor, globalOverlay, accentColor, globalMusicUrl, submitButtonColor, submitButtonTextColor, submitButtonLabel, globalFontFamily, contentWidth, blockMarginX, blockMarginY, previewBackdropColor, previewBackdropImage]),
+    [blocks, globalBackgroundType, globalBackgroundAsset, globalBackgroundColor, globalOverlay, accentColor, globalMusicUrl, submitButtonColor, submitButtonTextColor, submitButtonLabel, globalFontFamily, contentWidth, blockMarginX, blockMarginY, previewBackdropColor, previewBackdropImage]
+  );
+  const [savedFingerprint, setSavedFingerprint] = useState<string | null>(null);
+  // Baseline taken during render (React's "adjust state on a prop change"
+  // pattern): once the design has loaded, and again after each save.
+  if (isDesignLoaded && savedFingerprint === null) setSavedFingerprint(designFingerprint);
+  const { markSaved } = useFormAbandonTracking("rsvp_design", "rsvp_designer", {
+    isDirty: savedFingerprint !== null && designFingerprint !== savedFingerprint,
+  });
+
   // ── V3 UI state ───────────────────────────────────────────────────────────
   const [leftTab, setLeftTab]       = useState<"blocks" | "layers">("blocks");
   const [rightTab, setRightTab]     = useState<"block" | "page">("block");
@@ -1551,6 +1568,9 @@ export default function RsvpDesignV3Page() {
         return null;
       }
       dispatch({ type: "SET_VERSION", payload: savedVersion });
+      // Re-baseline the analytics dirty check on the design as saved.
+      markSaved();
+      setSavedFingerprint(null);
       return savedVersion;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save design. Please try again.");

@@ -1,14 +1,31 @@
 // src/utils/analytics.ts
 //
-// GA4 event plumbing, shared by the route-level pageview tracker
-// (components/analytics/GoogleAnalytics.tsx) and by the handful of call sites
-// that report a conversion step.
+// Analytics event plumbing, shared by the route-level pageview tracker
+// (components/analytics/GoogleAnalytics.tsx) and by the call sites that report
+// a conversion step or a feature being used.
 //
-// Everything here is a no-op when VITE_GA_MEASUREMENT_ID is unset or malformed,
-// which is the case for local, test and Playwright builds. That is deliberate:
-// nothing should have to guard its own trackEvent call.
+// Every event fans out to two sinks:
+// - GA4, behind the cookie banner's consent (Consent Mode), on when
+//   VITE_GA_MEASUREMENT_ID is set.
+// - Umami (utils/umami.ts), cookie-free and self-hosted, for every visitor, on
+//   when VITE_UMAMI_HOST and VITE_UMAMI_WEBSITE_ID are set. It receives the
+//   route template as the address and parameters that went through
+//   scrubEventParams.
+//
+// With neither configured (local, test and Playwright builds) everything here
+// is a no-op. That is deliberate: nothing should have to guard its own
+// trackEvent call.
 
+import { APP_VERSION } from "./appVersion";
 import { getAnalyticsConsent } from "./cookieConsent";
+import { moduleForRoute, type Module } from "./modules";
+import { scrubEventParams, scrubPagePath } from "./routeTemplates";
+import { umamiEnabled, umamiSetContext, umamiSetUser, umamiTrack } from "./umami";
+import { weeksToEventBucket } from "./weeksToEvent";
+
+// normalizePath moved to routeTemplates.ts, next to the other scrubbers the
+// error tracker shares; re-exported so existing imports keep working.
+export { normalizePath } from "./routeTemplates";
 
 type GtagArguments = [command: string, ...args: unknown[]];
 
@@ -24,6 +41,9 @@ const rawMeasurementId = import.meta.env.VITE_GA_MEASUREMENT_ID?.trim();
 /** Undefined unless a well-formed G-XXXX id was supplied at build time. */
 export const measurementId =
   rawMeasurementId && /^G-[A-Z0-9]+$/i.test(rawMeasurementId) ? rawMeasurementId : undefined;
+
+/** True when at least one sink (GA4 or Umami) is configured. */
+export const analyticsEnabled: boolean = Boolean(measurementId) || umamiEnabled;
 
 let initializedMeasurementId: string | undefined;
 
@@ -97,6 +117,9 @@ function debugMode(): boolean {
 // ─── Ambient context ────────────────────────────────────────────────────────
 //
 // Two things every event should carry, neither of which the call site knows.
+// (A third, `app_version`, is a build constant and is added in trackEvent and
+// trackPageView directly, so a regression can be pinned to the deploy that
+// introduced it.)
 //
 // `ui_mode` matters more than it looks: couple and planner mode render
 // different components on the SAME routes (routes.tsx swaps Couple* pages in),
@@ -134,18 +157,44 @@ function applyUserId(): void {
 export function setAnalyticsContext(next: { ui_mode: string; is_demo: boolean }): void {
   ambient.ui_mode = next.ui_mode;
   ambient.is_demo = next.is_demo;
+  umamiSetContext(next);
+}
+
+/** The UI mode analytics reports as `ui_mode`, once UiModeProvider has said; undefined before. */
+export function getAnalyticsUiMode(): string | undefined {
+  return ambient.ui_mode;
+}
+
+/** Date (YYYY-MM-DD…) of the active event, from EventProvider. */
+let activeEventDate: string | undefined;
+
+/**
+ * The active event's date, so every event can say how far away the big day is
+ * (`weeks_to_event`). Called by EventProvider; undefined when there is no
+ * active event, and then the parameter is left out.
+ */
+export function setAnalyticsEventDate(date: string | null | undefined): void {
+  activeEventDate = date || undefined;
+}
+
+/** `weeks_to_event`, computed at send time so a long session crosses buckets correctly. */
+function planningStage(): { weeks_to_event?: string } {
+  const bucket = weeksToEventBucket(activeEventDate);
+  return bucket ? { weeks_to_event: bucket } : {};
 }
 
 /**
  * Ties this browser to an account, so a visitor who browsed anonymously and
  * signed up later is one user rather than two. Pass the user GUID — never an
  * email or a name; Google's terms prohibit sending PII, and a GUID is the
- * pseudonymous id `user_id` is designed for.
+ * pseudonymous id `user_id` is designed for. `role` (the numeric backend role)
+ * goes to Umami only, as session data next to `ui_mode` and `is_demo`.
  *
  * Pass null on logout so the next person on a shared laptop is not attributed
  * to the previous one.
  */
-export function setAnalyticsUser(userId: string | null): void {
+export function setAnalyticsUser(userId: string | null, role?: number | null): void {
+  umamiSetUser(userId, role ?? null);
   if (!measurementId) return;
   pendingUserId = userId ?? undefined;
   if (!userId) {
@@ -155,34 +204,57 @@ export function setAnalyticsUser(userId: string | null): void {
   applyUserId();
 }
 
-const GUID_SEGMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const INT_SEGMENT = /^\d+$/;
-
 /**
- * Replaces identifier segments with ":id" so we report the route template rather
- * than the row it pointed at — `/app/events/8f3a…/edit` becomes
- * `/app/events/:id/edit`. Authenticated paths embed event and guest GUIDs, and
- * those are our users' data, not ours to hand to Google.
+ * Fire an event to every configured sink. Safe to call unconditionally; a
+ * no-op when neither GA4 nor Umami is configured.
+ *
+ * GA4: `page_location` is set on every event, not just page views. Left out,
+ * gtag.js fills it in from document.location — the full address, query string
+ * included. Events fire on pages whose page view we deliberately never send:
+ * `rsvp_form_viewed` and `rsvp_submitted` run on `/rsvp/submit/<token>?event=<guid>`,
+ * so the invite token and event id would reach Google that way instead.
+ *
+ * Umami: the address is the route template, and the parameters go through
+ * scrubEventParams.
  */
-export function normalizePath(pathname: string): string {
-  return pathname
-    .split("/")
-    .map((segment) =>
-      GUID_SEGMENT.test(segment) || INT_SEGMENT.test(segment) ? ":id" : segment,
-    )
-    .join("/");
+export function trackEvent(name: string, params: Record<string, unknown> = {}): void {
+  const stage = planningStage();
+  if (measurementId) {
+    ensureInitialized(measurementId);
+    const pageLocation = scrubbedPageLocation();
+    rememberPageLocation(pageLocation);
+    window.gtag?.("event", name, {
+      send_to: measurementId,
+      debug_mode: debugMode(),
+      ...ambient,
+      app_version: APP_VERSION,
+      ...stage,
+      page_location: pageLocation,
+      ...params,
+    });
+  }
+  if (umamiEnabled) {
+    umamiTrack(
+      name,
+      scrubPagePath(window.location.pathname),
+      scrubEventParams({ ...ambient, app_version: APP_VERSION, ...stage, ...params }),
+    );
+  }
 }
 
-/** Fire a GA4 event. Safe to call unconditionally; no-ops without a measurement id. */
-export function trackEvent(name: string, params: Record<string, unknown> = {}): void {
-  if (!measurementId) return;
-  ensureInitialized(measurementId);
-  window.gtag?.("event", name, {
-    send_to: measurementId,
-    debug_mode: debugMode(),
-    ...ambient,
-    ...params,
-  });
+/** The current page as origin + route template: no ids, no tokens, no query string. */
+function scrubbedPageLocation(): string {
+  return `${window.location.origin}${scrubPagePath(window.location.pathname)}`;
+}
+
+/**
+ * Also sets the scrubbed address as gtag's global default. The events gtag.js
+ * sends on its own (engagement time when the tab is hidden, and whatever
+ * Enhanced Measurement is switched on for the property) never pass through
+ * trackEvent, so the per-event parameter above cannot cover them.
+ */
+function rememberPageLocation(pageLocation: string): void {
+  window.gtag?.("set", { page_location: pageLocation });
 }
 
 /**
@@ -205,7 +277,7 @@ export function trackEvent(name: string, params: Record<string, unknown> = {}): 
  * events are a labelled subset of it.
  */
 export function trackAction(
-  module: string,
+  module: Module,
   action: string,
   params: Record<string, unknown> = {},
 ): void {
@@ -219,7 +291,7 @@ const ONCE_PREFIX = "bigdays.analyticsOnce.";
  * signal and repeats are noise — "did they interact with the demo at all".
  */
 export function trackEventOnce(name: string, params: Record<string, unknown> = {}): void {
-  if (!measurementId) return;
+  if (!analyticsEnabled) return;
   const key = `${ONCE_PREFIX}${name}`;
   try {
     if (sessionStorage.getItem(key)) return;
@@ -230,17 +302,38 @@ export function trackEventOnce(name: string, params: Record<string, unknown> = {
   trackEvent(name, params);
 }
 
-/** Route-change pageview. `pathname` is normalized here, not by the caller. */
+/**
+ * Route-change pageview, to every configured sink. `pathname` is normalized
+ * here, not by the caller.
+ *
+ * scrubPagePath is normalizePath plus the guest-link templating. GoogleAnalytics
+ * already skips /rsvp/* pages, so for every path it does send the two give the
+ * same result; the extra layer is for the paths its case-sensitive prefix check
+ * misses (React Router also serves `/RSVP/submit/<token>`).
+ *
+ * Both sinks get `module` (utils/modules.ts) when the page belongs to one, and
+ * `weeks_to_event` when there is an active event. Umami gets no page title:
+ * on some pages it names the couple.
+ */
 export function trackPageView(pathname: string): void {
-  if (!measurementId) return;
-  const path = normalizePath(pathname);
-  ensureInitialized(measurementId);
-  window.gtag?.("event", "page_view", {
-    send_to: measurementId,
-    debug_mode: debugMode(),
-    ...ambient,
-    page_title: document.title,
-    page_location: `${window.location.origin}${path}`,
-    page_path: path,
-  });
+  const path = scrubPagePath(pathname);
+  const module = moduleForRoute(path);
+  const extra = { ...planningStage(), ...(module ? { module } : {}) };
+  if (measurementId) {
+    ensureInitialized(measurementId);
+    rememberPageLocation(`${window.location.origin}${path}`);
+    window.gtag?.("event", "page_view", {
+      send_to: measurementId,
+      debug_mode: debugMode(),
+      ...ambient,
+      app_version: APP_VERSION,
+      ...extra,
+      page_title: document.title,
+      page_location: `${window.location.origin}${path}`,
+      page_path: path,
+    });
+  }
+  if (umamiEnabled) {
+    umamiTrack(undefined, path, scrubEventParams({ ...ambient, app_version: APP_VERSION, ...extra }));
+  }
 }

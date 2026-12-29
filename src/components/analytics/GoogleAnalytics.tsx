@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 
-import { measurementId, trackPageView } from "../../utils/analytics";
+import { analyticsEnabled, trackPageView } from "../../utils/analytics";
 
 // Never send URLs that carry a credential or a guest-identifying token in the
 // path or query. `/app` is deliberately NOT in this list: authenticated usage is
@@ -28,8 +28,10 @@ export function GoogleAnalytics() {
   const { pathname } = useLocation();
   const lastTrackedPath = useRef<string | undefined>(undefined);
 
+  // Feeds every analytics sink (GA4 and Umami), despite the name; the same
+  // pages are skipped for both.
   useEffect(() => {
-    if (!measurementId) return;
+    if (!analyticsEnabled) return;
     if (!isTrackablePath(pathname)) {
       lastTrackedPath.current = undefined;
       return;

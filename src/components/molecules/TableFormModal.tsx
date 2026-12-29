@@ -10,6 +10,7 @@ import {
 } from "../../api/hooks/useTablesApi";
 import { useEventContext } from "../../context/EventContext";
 import { CheckIcon } from "@heroicons/react/solid";
+import { useFormAbandonTracking } from "../../utils/useFormAbandonTracking";
 
 interface ModalGuest {
   id: string;
@@ -72,6 +73,16 @@ export const TableFormModal: React.FC<Props> = ({
 
   const isEdit = Boolean(initial);
 
+  // Analytics only (form_abandoned): name or capacity changed from what the
+  // effect above loads, or guests ticked for assignment and not assigned.
+  const { markSaved } = useFormAbandonTracking("tables", "table_form", {
+    open: isOpen,
+    isDirty:
+      name !== (initial?.name || "") ||
+      capacity !== (initial?.capacity ?? 10).toString() ||
+      selectedIds.size > 0,
+  });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const payload = {
@@ -87,6 +98,7 @@ export const TableFormModal: React.FC<Props> = ({
         await createTable.mutateAsync(payload);
         onCreated?.();
       }
+      markSaved();
       onClose();
     } catch (err: any) {
       console.error(err);
@@ -98,6 +110,7 @@ export const TableFormModal: React.FC<Props> = ({
             await createTable.mutateAsync(payload);
             onCreated?.();
           }
+          markSaved();
           onClose();
           return;
         } catch { /* fall through to show error */ }
@@ -136,6 +149,7 @@ export const TableFormModal: React.FC<Props> = ({
     setIsAssigning(true);
     try {
       await onAssignGuests(Array.from(selectedIds));
+      markSaved();
     } finally {
       setIsAssigning(false);
     }
