@@ -1863,6 +1863,14 @@ function RsvpDesignV4Editor({ eventId, event, suspended = false, onBridge }: { e
     focusGuestDetails();
   };
 
+  // ?tool=questions opens straight on the Questions tool, once the design is in.
+  const toolOpened = useRef(false);
+  useEffect(() => {
+    if (toolOpened.current || !isDesignLoaded || new URLSearchParams(location.search).get("tool") !== "questions") return;
+    toolOpened.current = true;
+    openQuestions();
+  });
+
   // Leaving the Questions tab / drawer with a half-typed question asks first.
   const guardQuestionExit = (run: () => void) => {
     if (questionDraftStore.get().saving) { warnQuestionSaving(); return; }

@@ -13,7 +13,7 @@
  * - a question the guest page asks once is shown once on the canvas.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { gotoAuthenticated, MOCK_EVENT_GUID } from './helpers';
+import { gotoAuthenticated, MOCK_EVENT_GUID, openQuestionIdeas } from './helpers';
 
 type Q = {
   questionId: number;
@@ -143,7 +143,8 @@ test.describe('Designer Questions tab (desktop)', () => {
 
     await TAB(page).click();
     const panel = page.getByTestId('questions-tab');
-    await expect(panel.getByText('One reply covers the whole party')).toBeVisible();
+    await expect(panel.getByText('Ask each question once per party')).toBeVisible();
+    await openQuestionIdeas(page);
     await panel.getByRole('button', { name: '+ Transport' }).click();
     // Opening an idea creates nothing; only Save question writes.
     expect(questionWrites(s, /Create/i)).toHaveLength(0);
@@ -173,6 +174,7 @@ test.describe('Designer Questions tab (desktop)', () => {
     await page.getByTitle('Zoom in').click();
     await expect(page.getByText('110%').first()).toBeVisible();
     await TAB(page).click();
+    await openQuestionIdeas(page);
     await page.getByTestId('questions-tab').getByRole('button', { name: '+ Parking' }).click();
     const text = await page.getByLabel('Question text').inputValue();
     await page.getByRole('button', { name: 'Save question' }).click();
@@ -319,7 +321,7 @@ test.describe('Designer Questions drawer (narrow)', () => {
     await trigger.click();
     const drawer = page.getByTestId('questions-drawer');
     await expect(drawer).toBeVisible();
-    await expect(drawer.getByText('One reply covers the whole party')).toBeVisible();
+    await expect(drawer.getByText('Ask each question once per party')).toBeVisible();
     // Not also rendered in the aside.
     await expect(page.getByTestId('questions-tab')).toHaveCount(0);
     const box = await drawer.boundingBox();

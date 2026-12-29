@@ -793,6 +793,12 @@ export async function serveEventOnNewDesigner(page: Page, extra: Record<string, 
     route.fulfill({ status: 200, json: { isSuccess: true, data: [{ ...MOCK_EVENT, designerVersion: 4, ...extra }] } }));
 }
 
+/** The designer's Questions tool keeps its question ideas folded once the host has questions. */
+export async function openQuestionIdeas(page: Page) {
+  const ideas = page.locator('details', { has: page.locator('summary', { hasText: 'Need ideas?' }) });
+  if ((await ideas.getAttribute('open')) === null) await ideas.locator('summary').click();
+}
+
 /** Mocks everything the public RSVP pages call. Call before page.goto. */
 export async function mockPublicRsvp(
   page: Page,
