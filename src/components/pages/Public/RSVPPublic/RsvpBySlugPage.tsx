@@ -13,6 +13,7 @@ import PublicRsvpFlow, {
   RsvpClosedScreen,
   RsvpInvalidScreen,
   RsvpLoadErrorScreen,
+  RsvpUnpublishedScreen,
 } from "./PublicRsvpFlow";
 import RsvpBySlugPageV3 from "./v3/RsvpBySlugPageV3";
 
@@ -32,6 +33,8 @@ export default function RsvpBySlugPage() {
     }
     return <RsvpLoadErrorScreen onRetry={() => void refetch()} />;
   }
+
+  if (template?.unpublished) return <RsvpUnpublishedScreen />;
 
   // The backend answers an unknown slug with HTTP 200 and an empty payload.
   if (!template || !template.design?.blocks?.length) {

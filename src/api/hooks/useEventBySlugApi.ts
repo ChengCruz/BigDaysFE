@@ -19,6 +19,8 @@ export interface EventRsvpTemplate {
   rsvpDueDate?: string | null;
   design: RsvpDesign;
   formFields: FormFieldConfig[];
+  /** The event exists, but its host has not published an invitation (new designer only). */
+  unpublished?: boolean;
 }
 
 /**
@@ -46,6 +48,8 @@ export function useEventBySlug(slug: string | undefined) {
         design = mapToFrontendDesign(rsvpDesign as ApiRsvpDesign) as RsvpDesign;
       } else if (rsvpDesign?.blocks) {
         design = rsvpDesign as RsvpDesign;
+      } else if (event?.designerVersion === 4) {
+        design = { blocks: [] } as unknown as RsvpDesign;
       } else {
         return null;
       }
@@ -79,6 +83,7 @@ export function useEventBySlug(slug: string | undefined) {
         rsvpDueDate: event?.rsvpDueDate ?? null,
         design,
         formFields,
+        unpublished: !design.blocks?.length && event?.designerVersion === 4,
       };
     },
   });
