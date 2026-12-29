@@ -103,6 +103,53 @@ test.describe('View switch', () => {
     expect(await page.evaluate(() => localStorage.getItem('eventId'))).toBe(MOCK_EVENT_2_GUID);
   });
 
+  test('Floor Plan opens with the rail collapsed in both views, and after switching', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === 'mobile', 'The rail is desktop only');
+    const expand = page.getByRole('button', { name: 'Expand sidebar' });
+    const collapse = page.getByRole('button', { name: 'Collapse sidebar' });
+    const nav = page.locator('[data-tour="sidebar-nav"]');
+    const heading = page.getByRole('heading', { name: 'Floor Plan', level: 1 });
+    // The URL changes before the page does, so wait for the page itself.
+    const goHome = async () => {
+      await nav.locator('a[href="/app/dashboard"]').click();
+      await expect(heading).toHaveCount(0);
+    };
+    // An in-app route change, so the shell keeps its state.
+    const goFloorPlan = async () => {
+      await page.goBack();
+      await expect(heading).toBeVisible();
+    };
+
+    // Couple: collapsed on a direct load, and expandable for this visit.
+    await seed(page, 'couple', '/app/tables/floorplan');
+    await expect(expand).toBeVisible();
+    await expand.click();
+    await expect(collapse).toBeVisible();
+
+    // The rail is expanded elsewhere, and collapsed again on the way back.
+    await goHome();
+    await expect(collapse).toBeVisible();
+    await goFloorPlan();
+    await expect(expand).toBeVisible();
+
+    // Switching view on Floor Plan keeps the route and starts collapsed, both ways.
+    await expand.click();
+    await view(page, 'Planner').click();
+    await expect(page).toHaveURL(/floorplan/);
+    await expect(expand).toBeVisible();
+    await expand.click();
+    await view(page, 'Couple').click();
+    await expect(expand).toBeVisible();
+
+    // A collapsed preference elsewhere survives expanding on Floor Plan.
+    await goHome();
+    await collapse.click();
+    await goFloorPlan();
+    await expand.click();
+    await goHome();
+    await expect(expand).toBeVisible();
+  });
+
   test('crew get neither the switch nor couple tabs, even with couple saved', async ({ page }) => {
     await page.addInitScript((guid) => {
       localStorage.setItem('uiMode', 'couple');
