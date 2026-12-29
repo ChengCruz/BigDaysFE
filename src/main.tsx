@@ -23,7 +23,8 @@ createRoot(document.getElementById("root")!).render(
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <App />
-        <Toaster position="top-right" />
+        {/* --toast-top lets a page with its own top bar (the RSVP designer) push toasts below it. */}
+        <Toaster position="top-right" containerStyle={{ top: "var(--toast-top, 16px)" }} />
       </QueryClientProvider>
     </ErrorBoundary>
   </StrictMode>

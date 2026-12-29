@@ -19,7 +19,7 @@ import { GuestDataPurgeNotice } from "../../molecules/GuestDataPurgeNotice";
 
 export default function EventsPage() {
   const [showArchived, setShowArchived] = useState(false);
-  const { data: events = [], isLoading, isError } = useEventsApi(showArchived);
+  const { data: events = [], isLoading, isError, refetch } = useEventsApi(showArchived);
   const deactivateEvent = useDeactivateEvent();
   const activateEvent = useActivateEvent();
   const [modal, setModal] = useState<{ open: boolean; event?: any }>({
@@ -41,10 +41,13 @@ export default function EventsPage() {
     if (wantsNew || wantsDemo) {
       const demoDate = new Date();
       demoDate.setMonth(demoDate.getMonth() + 2);
+      // Local calendar day: toISOString() is UTC and reads a day early in GMT+8.
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const demoDay = `${demoDate.getFullYear()}-${pad(demoDate.getMonth() + 1)}-${pad(demoDate.getDate())}`;
       const demoEvent = wantsDemo
         ? {
             title: "Sample Summer Wedding",
-            date: demoDate.toISOString().slice(0, 10),
+            date: demoDay,
             description: "Pre-fill details to see how planning works.",
             location: "Pick your dream venue",
             noOfTable: 12,
@@ -101,6 +104,7 @@ export default function EventsPage() {
     <div className="p-6 rounded-xl border border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800 text-center space-y-1">
       <p className="text-base font-semibold text-red-700 dark:text-red-300">Failed to load events</p>
       <p className="text-sm text-red-600 dark:text-red-400">Please refresh the page or try again later.</p>
+      <Button variant="secondary" onClick={() => refetch()}>Try again</Button>
     </div>
   );
 
@@ -204,7 +208,7 @@ export default function EventsPage() {
                 Continue planning
               </Button>
               <div className="grid grid-cols-2 gap-2">
-                <a href="/app/rsvps/designer-v3" target="_blank" rel="noopener noreferrer">
+                <a href="/app/rsvps/designer" target="_blank" rel="noopener noreferrer">
                   <Button variant="secondary" className="w-full gap-1.5 !text-sm">
                     <TemplateIcon className="w-3.5 h-3.5 shrink-0" />
                     RSVP Card
@@ -426,7 +430,11 @@ export default function EventsPage() {
         <EventFormModal
           isOpen={modal.open}
           onClose={() => setModal({ open: false })}
-          onSuccess={() => setModal({ open: false })}
+          onSuccess={(result) => {
+            setModal({ open: false });
+            // A new event is already selected by the form; show its Home.
+            if (result.isCreate) navigate("/app/dashboard");
+          }}
           initial={modal.event}
         />
       </div>

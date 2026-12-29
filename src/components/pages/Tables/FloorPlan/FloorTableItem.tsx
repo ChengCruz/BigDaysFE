@@ -5,6 +5,8 @@ import type { TableBase } from "../../../../api/hooks/useTablesApi";
 import type { Guest } from "../../../../api/hooks/useGuestsApi";
 
 interface Props {
+  readOnly?: boolean;
+  onPartyDrag: (guest: { id: string; pax: number } | null) => void;
   item: FloorItem;
   table: TableBase | undefined;
   assignedGuests: Guest[];
@@ -28,16 +30,11 @@ function snap(v: number, size: number, enabled: boolean) {
   return enabled ? Math.round(v / size) * size : v;
 }
 
-const SEAT_SIZE = 26;
+const SEAT_SIZE = 32;
 const SEAT_HALF = SEAT_SIZE / 2;
 const SEAT_GAP = 6;
 
-function seatPositions(
-  shape: string,
-  capacity: number,
-  w: number,
-  h: number
-): { x: number; y: number }[] {
+function seatPositions(shape: string, capacity: number, w: number, h: number): { x: number; y: number }[] {
   const seats: { x: number; y: number }[] = [];
 
   if (shape === "round") {
@@ -76,32 +73,27 @@ function seatPositions(
       seats.push({ x: -(SEAT_GAP + SEAT_SIZE), y: h / 2 - SEAT_HALF });
     }
   } else {
-    const perSide = Math.ceil(capacity / 4);
-    let idx = 0;
-    for (let i = 0; i < perSide && idx < capacity; i++, idx++) {
-      const frac = (i + 1) / (perSide + 1);
-      seats.push({ x: frac * w - SEAT_HALF, y: -(SEAT_GAP + SEAT_SIZE) });
-    }
-    for (let i = 0; i < perSide && idx < capacity; i++, idx++) {
-      const frac = (i + 1) / (perSide + 1);
-      seats.push({ x: w + SEAT_GAP, y: frac * h - SEAT_HALF });
-    }
-    for (let i = 0; i < perSide && idx < capacity; i++, idx++) {
-      const frac = (perSide - i) / (perSide + 1);
-      seats.push({ x: frac * w - SEAT_HALF, y: h + SEAT_GAP });
-    }
-    for (let i = 0; i < perSide && idx < capacity; i++, idx++) {
-      const frac = (perSide - i) / (perSide + 1);
-      seats.push({ x: -(SEAT_GAP + SEAT_SIZE), y: frac * h - SEAT_HALF });
+    for (let n = 0; n < 4; n++) {
+      const count = Math.floor(capacity / 4) + (n < capacity % 4 ? 1 : 0);
+      for (let k = 1; k <= count; k++) {
+        const f = k / (count + 1);
+        seats.push({ x: [w * f, w + 22, w * (1 - f), -22][n] - 16, y: [-22, h * f, h + 22, h * (1 - f)][n] - 16 });
+      }
     }
   }
   return seats;
 }
 
-const TABLE_COLOR = "linear-gradient(135deg, #6366f1, #7c3aed)";
+const partyColors = ["#40786e", "#96654a", "#83638a", "#476b91", "#ac5666", "#536f54", "#ac563f"];
+function partyColor(id: string) {
+  const hash = Array.from(id).reduce((hash, letter) => (hash * 31 + letter.charCodeAt(0)) % 7919, 0);
+  return partyColors[hash % partyColors.length];
+}
 
 export const FloorTableItem: React.FC<Props> = ({
   item,
+  readOnly,
+  onPartyDrag,
   table,
   assignedGuests,
   zoom,
@@ -123,6 +115,7 @@ export const FloorTableItem: React.FC<Props> = ({
   const offset = useRef({ x: 0, y: 0 });
   const dragMoved = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const [activeParty, setActiveParty] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [tooltipAnchor, setTooltipAnchor] = useState<{ top: number; bottom: number; left: number } | null>(null);
@@ -154,11 +147,13 @@ export const FloorTableItem: React.FC<Props> = ({
         const onMouseUp = () => {
           dragging.current = false;
           if (!dragMoved.current) onSelect(item.id);
-          window.removeEventListener("mousemove", onMouseMove);
-          window.removeEventListener("mouseup", onMouseUp);
+          window.removeEventListener("pointermove", onMouseMove);
+          window.removeEventListener("pointerup", onMouseUp);
+          window.removeEventListener("pointercancel", onMouseUp);
         };
-        window.addEventListener("mousemove", onMouseMove);
-        window.addEventListener("mouseup", onMouseUp);
+        window.addEventListener("pointermove", onMouseMove);
+        window.addEventListener("pointerup", onMouseUp);
+        window.addEventListener("pointercancel", onMouseUp);
       } else {
         onSelect(item.id, e.shiftKey);
         offset.current = {
@@ -177,14 +172,16 @@ export const FloorTableItem: React.FC<Props> = ({
         };
         const onMouseUp = () => {
           dragging.current = false;
-          window.removeEventListener("mousemove", onMouseMove);
-          window.removeEventListener("mouseup", onMouseUp);
+          window.removeEventListener("pointermove", onMouseMove);
+          window.removeEventListener("pointerup", onMouseUp);
+          window.removeEventListener("pointercancel", onMouseUp);
         };
-        window.addEventListener("mousemove", onMouseMove);
-        window.addEventListener("mouseup", onMouseUp);
+        window.addEventListener("pointermove", onMouseMove);
+        window.addEventListener("pointerup", onMouseUp);
+        window.addEventListener("pointercancel", onMouseUp);
       }
     },
-    [item.id, zoom, snapEnabled, snapSize, selectedIds, onSelect, onGroupDragStart, onGroupDragMove, onMove]
+    [item.id, zoom, snapEnabled, snapSize, selectedIds, onSelect, onGroupDragStart, onGroupDragMove, onMove],
   );
 
   const handleDoubleClick = useCallback(
@@ -192,7 +189,7 @@ export const FloorTableItem: React.FC<Props> = ({
       e.stopPropagation();
       if (!dragMoved.current) onDoubleClick(item.id);
     },
-    [item.id, onDoubleClick]
+    [item.id, onDoubleClick],
   );
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -214,40 +211,44 @@ export const FloorTableItem: React.FC<Props> = ({
         onDropGuest(table.id, guestId);
       }
     },
-    [table, onDropGuest]
+    [table, onDropGuest],
   );
 
   if (!table) return null;
 
   const capacity = table.capacity || 8;
   const shape = (item.meta?.shape as string) || "round";
-  const bgColor = TABLE_COLOR;
 
   const isRound = shape === "round";
   const borderRadius = isRound ? "50%" : shape === "rect" ? 12 : 8;
 
-  const expandedGuests = assignedGuests.flatMap((g) => Array(g.pax ?? 1).fill(g));
+  const expandedGuests = assignedGuests.flatMap((g) => Array<Guest>(g.pax ?? 1).fill(g));
   const assigned = expandedGuests.length;
 
   const availableSeats = capacity - assigned;
-  const canAcceptDrop = draggedGuest ? draggedGuest.pax <= availableSeats : true;
+  // Over-capacity seating is allowed: a drop is never refused, but we warn (red + text) when it would overfill.
+  const draggedAlreadyHere = draggedGuest ? assignedGuests.some((g) => g.id === draggedGuest.id) : false;
+  const dropTotal = draggedGuest ? (draggedAlreadyHere ? assigned : assigned + (draggedGuest.pax || 1)) : assigned;
+  const dropOver = !!draggedGuest && dropTotal > capacity;
+  const canAcceptDrop = !dropOver;
 
-  const seats = seatPositions(shape, capacity, item.width, item.height);
+  const seats = seatPositions(shape, Math.max(capacity, assigned), item.width, item.height);
 
   return (
     <div
       ref={rootRef}
+      data-table={table.name}
       style={{
         position: "absolute",
         left: item.x,
         top: item.y,
         width: item.width,
         height: item.height,
-        cursor: "move",
+        cursor: item.meta?.pinned ? "default" : "move",
         zIndex: selected ? 100 : hovered || isDragOver ? 50 : 10,
         transition: "box-shadow 0.2s, transform 0.1s",
       }}
-      onMouseDown={handleMouseDown}
+      onPointerDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -271,21 +272,31 @@ export const FloorTableItem: React.FC<Props> = ({
         return (
           <div
             key={idx}
-            title={
-              occupied
-                ? `${guest.name}: click for options`
-                : `Seat ${idx + 1}: click to assign`
-            }
+            role="button"
+            tabIndex={readOnly ? -1 : 0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.currentTarget.click();
+              }
+            }}
+            className={activeParty && activeParty === guest?.id ? "place highlight" : "place"}
+            onMouseEnter={() => setActiveParty(guest?.id ?? null)}
+            onMouseLeave={() => setActiveParty(null)}
+            data-party={guest?.id}
+            onPointerDown={(e) => e.stopPropagation()}
+            draggable={occupied && !readOnly}
+            onDragStart={(e) => {
+              e.dataTransfer.setData("guestId", guest.id);
+              e.dataTransfer.effectAllowed = "move";
+              onPartyDrag({ id: guest.id, pax: guest.pax || 1 });
+            }}
+            onDragEnd={() => onPartyDrag(null)}
+            title={occupied ? `${guest.name}: click for options` : `Seat ${idx + 1}: click to assign`}
             onClick={(e) => {
               e.stopPropagation();
               const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              onSeatClick(
-                item.id,
-                idx,
-                occupied ? guest.id : null,
-                rect.left + rect.width / 2,
-                rect.top
-              );
+              onSeatClick(item.id, idx, occupied ? guest.id : null, rect.left + rect.width / 2, rect.top);
             }}
             style={{
               position: "absolute",
@@ -294,17 +305,6 @@ export const FloorTableItem: React.FC<Props> = ({
               width: SEAT_SIZE,
               height: SEAT_SIZE,
               borderRadius: "50%",
-              border: occupied
-                ? isVip
-                  ? "2px solid #a855f7"
-                  : "2px solid #22c55e"
-                : "2px dashed #cbd5e1",
-              background: occupied
-                ? isVip
-                  ? "linear-gradient(135deg, #a855f7, #7c3aed)"
-                  : "linear-gradient(135deg, #22c55e, #16a34a)"
-                : "white",
-              color: occupied ? "white" : "#94a3b8",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -315,17 +315,50 @@ export const FloorTableItem: React.FC<Props> = ({
               zIndex: 2,
             }}
           >
-            {occupied ? (guest.name?.[0] ?? "G") : idx + 1}
+            <i
+              className="chair"
+              style={{
+                transform:
+                  "rotate(" +
+                  (shape === "round"
+                    ? (idx * 360) / seats.length
+                    : pos.y < 0
+                      ? 0
+                      : pos.y >= item.height
+                        ? 180
+                        : pos.x < 0
+                          ? -90
+                          : 90) +
+                  "deg)",
+              }}
+            />
+            <span
+              className="badge"
+              data-vip={isVip || undefined}
+              style={{ background: occupied ? partyColor(String(guest.id)) : undefined }}
+            >
+              {occupied
+                ? String(guest.name)
+                    .split(" ")
+                    .filter((v: string) => v !== "&")
+                    .map((v: string) => v[0])
+                    .slice(0, 2)
+                    .join("")
+                : "+"}
+            </span>
           </div>
         );
       })}
 
       {/* Table body */}
       <div
+        className={
+          "linen" + (assigned > capacity ? " crowded" : "") + (draggedGuest && canAcceptDrop ? " suitable" : "")
+        }
         style={{
           width: "100%",
           height: "100%",
-          background: bgColor,
+
           borderRadius,
           display: "flex",
           flexDirection: "column",
@@ -335,29 +368,55 @@ export const FloorTableItem: React.FC<Props> = ({
           outline: selected
             ? "3px solid #4f46e5"
             : isDragOver && canAcceptDrop
-            ? "3px solid #22c55e"
-            : isDragOver && !canAcceptDrop
-            ? "3px solid #ef4444"
-            : "none",
+              ? "3px solid #22c55e"
+              : isDragOver && !canAcceptDrop
+                ? "3px solid #ef4444"
+                : "none",
           outlineOffset: selected || isDragOver ? 4 : undefined,
           boxShadow: selected
             ? "0 12px 30px rgba(79, 70, 229, 0.3)"
             : isDragOver && canAcceptDrop
-            ? "0 10px 28px rgba(34, 197, 94, 0.3)"
-            : isDragOver && !canAcceptDrop
-            ? "0 10px 28px rgba(239, 68, 68, 0.3)"
-            : "0 4px 12px rgba(0, 0, 0, 0.08)",
+              ? "0 10px 28px rgba(34, 197, 94, 0.3)"
+              : isDragOver && !canAcceptDrop
+                ? "0 10px 28px rgba(239, 68, 68, 0.3)"
+                : "0 4px 12px rgba(0, 0, 0, 0.08)",
           transition: "box-shadow 0.2s, outline 0.15s",
-          opacity: draggedGuest && !canAcceptDrop && !isDragOver ? 0.55 : 1,
+          opacity: 1,
         }}
       >
-        <span style={{ color: "white", fontSize: 14, lineHeight: 1 }}>
-          {assigned >= capacity ? "✅" : "🪑"}
-        </span>
-        <span style={{ color: "white", fontSize: 10, fontWeight: 700, marginTop: 2, letterSpacing: 0.3 }}>{table.name}</span>
-        <span style={{ color: "rgba(255,255,255,0.75)", fontSize: 9, fontWeight: 500 }}>
-          {assigned}/{capacity}
-        </span>
+        {item.height > 95 && <div className="flowers">❧ ✿ ❧</div>}
+        <strong>
+          {item.meta?.pinned ? "⚓ " : ""}
+          {table.name}
+        </strong>
+        <small>
+          {assigned}/{capacity} ·{" "}
+          {availableSeats < 0
+            ? "\u26a0 Over by " + -availableSeats
+            : availableSeats
+              ? availableSeats + " free"
+              : "Full"}
+        </small>
+        {seats.map((p, i) => {
+          const x = p.x + SEAT_HALF,
+            y = p.y + SEAT_HALF;
+          return (
+            <i
+              key={i}
+              className="plate"
+              style={{
+                left:
+                  shape === "round"
+                    ? item.width / 2 + (x - item.width / 2) * 0.64
+                    : Math.max(11, Math.min(item.width - 11, x)),
+                top:
+                  shape === "round"
+                    ? item.height / 2 + (y - item.height / 2) * 0.64
+                    : Math.max(10, Math.min(item.height - 10, y)),
+              }}
+            />
+          );
+        })}
       </div>
 
       {/* Drop feedback badge */}
@@ -382,14 +441,18 @@ export const FloorTableItem: React.FC<Props> = ({
             zIndex: 150,
           }}
         >
-          {canAcceptDrop
-            ? `Drop to assign (${draggedGuest.pax} pax → ${assigned + draggedGuest.pax}/${capacity})`
-            : `Not enough seats: need ${draggedGuest.pax}, ${Math.max(0, availableSeats)} open`}
+          {dropOver
+            ? `\u26a0 Over capacity (${dropTotal}/${capacity})`
+            : `Drop to assign (${draggedGuest.pax} pax → ${dropTotal}/${capacity})`}
         </div>
       )}
 
       {/* Hover tooltip (guest list) */}
-      {hovered && !dragging.current && !isDragOver && tooltipAnchor &&
+      {hovered &&
+        !selected &&
+        !draggedGuest &&
+        !isDragOver &&
+        tooltipAnchor &&
         createPortal(
           (() => {
             const TOOLTIP_MAX_H = 240;
@@ -398,10 +461,7 @@ export const FloorTableItem: React.FC<Props> = ({
             const viewportW = typeof window !== "undefined" ? window.innerWidth : 1200;
             const placeBelow = tooltipAnchor.top < TOOLTIP_MAX_H + GAP;
             const top = placeBelow ? tooltipAnchor.bottom + GAP : tooltipAnchor.top - GAP;
-            const clampedLeft = Math.min(
-              Math.max(tooltipAnchor.left, 132),
-              viewportW - 132
-            );
+            const clampedLeft = Math.min(Math.max(tooltipAnchor.left, 132), viewportW - 132);
             return (
               <div
                 className="fp-no-print"
@@ -443,7 +503,7 @@ export const FloorTableItem: React.FC<Props> = ({
                 {(() => {
                   const pct = capacity > 0 ? Math.min(100, (assigned / capacity) * 100) : 0;
                   const full = assigned >= capacity;
-                  const barColor = full ? "#16a34a" : pct >= 75 ? "#4f46e5" : "#6366f1";
+                  const barColor = assigned > capacity ? "#dc2626" : full ? "#16a34a" : pct >= 75 ? "#4f46e5" : "#6366f1";
                   return (
                     <div
                       style={{
@@ -478,9 +538,19 @@ export const FloorTableItem: React.FC<Props> = ({
                       flexWrap: "wrap",
                     }}
                   >
-                    <span>{assignedGuests.length} {assignedGuests.length === 1 ? "guest" : "guests"}</span>
+                    <span>
+                      {assignedGuests.length} {assignedGuests.length === 1 ? "guest" : "guests"}
+                    </span>
                     <span>·</span>
                     <span>{assigned} pax</span>
+                    {assigned > capacity && (
+                      <>
+                        <span>·</span>
+                        <span style={{ color: "#b91c1c", fontWeight: 700 }}>
+                          {"\u26a0"} Over capacity ({assigned}/{capacity})
+                        </span>
+                      </>
+                    )}
                     {capacity - assigned > 0 && (
                       <>
                         <span>·</span>
@@ -490,11 +560,28 @@ export const FloorTableItem: React.FC<Props> = ({
                   </div>
                 )}
                 {assignedGuests.length === 0 ? (
-                  <div style={{ color: "#94a3b8", fontStyle: "italic", fontSize: 11, paddingTop: 4, borderTop: "1px solid #f1f5f9" }}>
+                  <div
+                    style={{
+                      color: "#94a3b8",
+                      fontStyle: "italic",
+                      fontSize: 11,
+                      paddingTop: 4,
+                      borderTop: "1px solid #f1f5f9",
+                    }}
+                  >
                     No guests assigned
                   </div>
                 ) : (
-                  <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 5 }}>
+                  <ul
+                    style={{
+                      listStyle: "none",
+                      margin: 0,
+                      padding: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 5,
+                    }}
+                  >
                     {assignedGuests.map((g) => {
                       const pax = g.pax ?? 1;
                       const isVip = g.flag === "VIP";
@@ -586,13 +673,13 @@ export const FloorTableItem: React.FC<Props> = ({
               </div>
             );
           })(),
-          document.body
+          document.body,
         )}
 
       {selected && (
         <div
           className="fp-no-print"
-          onMouseDown={(e) => {
+          onPointerDown={(e) => {
             e.stopPropagation();
             e.preventDefault();
             const startX = e.clientX;
@@ -605,11 +692,13 @@ export const FloorTableItem: React.FC<Props> = ({
               onResize(item.id, Math.max(50, startW + dx), Math.max(50, startH + dy));
             };
             const onMouseUp = () => {
-              window.removeEventListener("mousemove", onMouseMove);
-              window.removeEventListener("mouseup", onMouseUp);
+              window.removeEventListener("pointermove", onMouseMove);
+              window.removeEventListener("pointerup", onMouseUp);
+              window.removeEventListener("pointercancel", onMouseUp);
             };
-            window.addEventListener("mousemove", onMouseMove);
-            window.addEventListener("mouseup", onMouseUp);
+            window.addEventListener("pointermove", onMouseMove);
+            window.addEventListener("pointerup", onMouseUp);
+            window.addEventListener("pointercancel", onMouseUp);
           }}
           style={{
             position: "absolute",

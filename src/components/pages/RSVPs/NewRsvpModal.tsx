@@ -14,12 +14,9 @@ export function NewRsvpModal() {
   //   const { eventId } = useParams<{ eventId: string }>();
   const create = useCreateRsvp(eventId!);
 
-  const handleSave = (data: CreateRsvpInput) => {
-    create.mutate(data, {
-      onSuccess: () => {
-        nav(-1); // close modal
-      },
-    });
+  // The modal closes itself (onClose, one nav(-1)) only after this resolves.
+  const handleSave = async (data: CreateRsvpInput) => {
+    await create.mutateAsync(data);
   };
 
   return (

@@ -30,6 +30,9 @@ export function TourProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const sp = new URLSearchParams(location.search);
     if (sp.get(TOUR_QUERY_KEY) !== "1") return;
+    // The designer entry point only redirects to v3 or v4 (keeping the query),
+    // so let the page it lands on start the tour.
+    if (/^\/app\/rsvps\/designer\/?$/.test(location.pathname)) return;
 
     const tour = findTourForPath(location.pathname);
     sp.delete(TOUR_QUERY_KEY);

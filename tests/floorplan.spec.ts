@@ -3,7 +3,15 @@
  * Covers: render, toolbar controls, header actions, zoom, snap, and table modal.
  */
 import { test, expect } from '@playwright/test';
-import { gotoAuthenticated, mockApi, setMockAuth, MOCK_EVENT_GUID, MOCK_TABLE, MOCK_GUEST, MOCK_GUEST_ASSIGNED } from './helpers';
+import {
+  gotoAuthenticated,
+  mockApiEmptyEvents,
+  mockApi,
+  setMockAuth,
+  MOCK_TABLE,
+  MOCK_GUEST,
+  MOCK_GUEST_ASSIGNED,
+} from './helpers';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -19,7 +27,7 @@ async function gotoFloorPlanWithData(page: Parameters<typeof gotoAuthenticated>[
   await page.route('**/__mock_api__/**', async (route) => {
     const url = route.request().url();
     const method = route.request().method();
-    if (/\/Table\//i.test(url) && method === 'GET') {
+    if (/tablearrangement\/summary/i.test(url) && method === 'GET') {
       return route.fulfill({ status: 200, json: { isSuccess: true, data: [MOCK_TABLE] } });
     }
     if (/\/Guest\//i.test(url) && method === 'GET') {
@@ -46,19 +54,19 @@ test.describe('Floor Plan: Render', () => {
   });
 
   test('shows "Floor Plan" heading', async ({ page }) => {
-    await expect(page.locator('h2:has-text("Floor Plan")')).toBeVisible();
+    await expect(page.locator('h1:has-text("Floor Plan")')).toBeVisible();
   });
 
   test('shows tables count badge', async ({ page }) => {
-    await expect(page.locator('text=tables').first()).toBeVisible();
+    await expect(page.locator('.numbers')).toContainText('tables');
   });
 
   test('shows seated count badge', async ({ page }) => {
-    await expect(page.locator('text=/\\d+\\/\\d+ seated/')).toBeVisible();
+    await expect(page.locator('.numbers')).toContainText(/\d+\/\d+ seated/);
   });
 
   test('canvas element is present', async ({ page }) => {
-    await expect(page.locator('canvas')).toBeVisible();
+    await expect(page.locator('.floor-canvas')).toBeVisible();
   });
 });
 
@@ -70,7 +78,7 @@ test.describe('Floor Plan: Header buttons', () => {
   });
 
   test('"Auto-Arrange" button is visible', async ({ page }) => {
-    await expect(page.locator('button:has-text("Auto-Arrange")')).toBeVisible();
+    await expect(page.locator('button[title^="Auto-arrange"]')).toBeVisible();
   });
 
   test('"Save Layout" button is visible', async ({ page }) => {
@@ -84,9 +92,7 @@ test.describe('Floor Plan: Header buttons', () => {
   test('"New Table" button opens the table form modal', async ({ page }) => {
     await page.click('button:has-text("New Table")');
     // Modal should appear; look for a heading or label inside it
-    await expect(
-      page.locator('[role="dialog"], .modal, form').first()
-    ).toBeVisible({ timeout: 3000 });
+    await expect(page.locator('[role="dialog"], .modal, form').first()).toBeVisible({ timeout: 3000 });
   });
 
   test('"Save Layout" button triggers save (no error toast)', async ({ page }) => {
@@ -116,19 +122,23 @@ test.describe('Floor Plan: Toolbar', () => {
   });
 
   test('stage decoration button is visible', async ({ page }) => {
-    await expect(page.locator('button[title="Add stage"]')).toBeVisible();
+    await page.getByTitle('Add decoration').click();
+    await expect(page.locator('[data-piece="stage"]')).toBeVisible();
   });
 
   test('dance floor decoration button is visible', async ({ page }) => {
-    await expect(page.locator('button[title="Add dance floor"]')).toBeVisible();
+    await page.getByTitle('Add decoration').click();
+    await expect(page.locator('[data-piece="danceFloor"]')).toBeVisible();
   });
 
   test('wall decoration button is visible', async ({ page }) => {
-    await expect(page.locator('button[title="Add wall"]')).toBeVisible();
+    await page.getByTitle('Add decoration').click();
+    await expect(page.locator('[data-piece="wall"]')).toBeVisible();
   });
 
   test('pillar decoration button is visible', async ({ page }) => {
-    await expect(page.locator('button[title="Add pillar"]')).toBeVisible();
+    await page.getByTitle('Add decoration').click();
+    await expect(page.locator('[data-piece="pillar"]')).toBeVisible();
   });
 });
 
@@ -139,25 +149,32 @@ test.describe('Floor Plan: Zoom & view controls', () => {
     await gotoFloorPlan(page);
   });
 
-  test('zoom percentage label shows 100% by default', async ({ page }) => {
-    await expect(page.locator('text=100%')).toBeVisible();
+  test('fit gives a positive zoom for the seeded layout', async ({ page }) => {
+    await page.getByTitle('Fit all tables to view').click();
+    await expect(page.locator('.toolrow')).toContainText(/[1-9]\d*%/);
   });
+  for (const step of [-10, 10]) {
+    test(`zoom changes by ${step} percentage points`, async ({ page }) => {
+      await page.getByTitle('Fit all tables to view').click();
+      const zoom = page.locator('.toolrow').getByText(/^\d+%$/);
+      const start = parseInt(await zoom.innerText());
+      await page
+        .locator('.toolrow')
+        .getByRole('button', { name: step > 0 ? '+' : '−', exact: true })
+        .click();
+      await expect(zoom).toHaveText(start + step + '%');
+      await page.getByTitle('Fit all tables to view').click();
+      await expect(zoom).toHaveText(start + '%');
+    });
+  }
 
-  test('zoom-out button decrements zoom', async ({ page }) => {
-    await page.click('button:has-text("−")');
-    await expect(page.locator('text=90%')).toBeVisible();
-  });
-
-  test('zoom-in button increments zoom', async ({ page }) => {
-    await page.click('button:has-text("+")');
-    await expect(page.locator('text=110%')).toBeVisible();
-  });
-
-  test('zoom-out then reset view restores 100%', async ({ page }) => {
-    await page.click('button:has-text("−")');
-    await expect(page.locator('text=90%')).toBeVisible();
-    await page.click('button[title="Reset view"]');
-    await expect(page.locator('text=100%')).toBeVisible();
+  test('places and undoes a decoration', async ({ page }) => {
+    await page.getByTitle('Add decoration').click();
+    await page.locator('[data-piece="palm"]').click();
+    await page.locator('.stamp').click();
+    await expect(page.locator('[data-art="palm"]')).toHaveCount(1);
+    await page.getByTitle('Undo layout change').click();
+    await expect(page.locator('[data-art="palm"]')).toHaveCount(0);
   });
 
   test('Snap button is visible and toggleable', async ({ page }) => {
@@ -172,7 +189,7 @@ test.describe('Floor Plan: Zoom & view controls', () => {
   });
 
   test('reset view button is visible', async ({ page }) => {
-    await expect(page.locator('button[title="Reset view"]')).toBeVisible();
+    await expect(page.locator('button[title="Fit all tables to view"]')).toBeVisible();
   });
 
   test('print button is visible', async ({ page }) => {
@@ -189,22 +206,22 @@ test.describe('Floor Plan: With table & guest data', () => {
 
   test('tables count badge reflects seeded table', async ({ page }) => {
     // MOCK_TABLE is the single table returned; badge shows "1 tables"
-    await expect(page.locator('text=/1 tables?/')).toBeVisible();
+    await expect(page.locator('.numbers')).toContainText(/1 tables?/);
   });
 
   test('unassigned guest badge is visible when guests are unassigned', async ({ page }) => {
     // MOCK_GUEST has tableId: null → unassigned
-    await expect(page.locator('text=/\\d+ unassigned/')).toBeVisible();
+    await expect(page.locator('.numbers')).toContainText(/\d+ unassigned/);
   });
 
-  test('unassigned count shows exactly 1 (matching MOCK_GUEST with tableId: null)', async ({ page }) => {
+  test('one unassigned party needs two seats', async ({ page }) => {
     // 1 guest (MOCK_GUEST) has tableId: null
-    await expect(page.locator('text=/1 unassigned/')).toBeVisible();
+    await expect(page.locator('.numbers')).toContainText(/2 unassigned/);
   });
 
   test('seated count shows 1 assigned guest (matching MOCK_GUEST_ASSIGNED)', async ({ page }) => {
     // MOCK_GUEST_ASSIGNED has tableId set, so 1 assigned out of 2 guests
-    await expect(page.locator('text=/1\\/\\d+ seated/')).toBeVisible();
+    await expect(page.locator('.numbers')).toContainText(/1\/\d+ seated/);
   });
 
   test('event name in header matches MOCK_EVENT', async ({ page }) => {
@@ -216,8 +233,8 @@ test.describe('Floor Plan: With table & guest data', () => {
 // ── No event selected ─────────────────────────────────────────────────────────
 
 test.describe('Floor Plan: No event selected', () => {
-  test('shows "No Event Selected" message when eventId is missing', async ({ page }) => {
-    await mockApi(page);
+  test('offers event creation when there are no events', async ({ page }) => {
+    await mockApiEmptyEvents(page);
     await page.goto('/login');
     // Set auth but explicitly clear the eventId
     await page.evaluate(() => {
@@ -226,6 +243,7 @@ test.describe('Floor Plan: No event selected', () => {
     });
     await page.goto('/app/tables/floorplan');
     await page.waitForLoadState('networkidle');
-    await expect(page.locator('text=No Event Selected')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'No Events Yet' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Create Your First Event' })).toBeVisible();
   });
 });

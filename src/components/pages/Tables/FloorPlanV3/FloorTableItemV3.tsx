@@ -229,8 +229,11 @@ export const FloorTableItemV3: React.FC<Props> = ({
   const expandedGuests = assignedGuests.flatMap((g) => Array(g.pax ?? 1).fill(g));
   const assigned = expandedGuests.length;
 
-  const availableSeats = capacity - assigned;
-  const canAcceptDrop = draggedGuest ? draggedGuest.pax <= availableSeats : true;
+  // Over-capacity seating is allowed: a drop is never refused, but we warn (red + text) when it would overfill.
+  const draggedAlreadyHere = draggedGuest ? assignedGuests.some((g) => g.id === draggedGuest.id) : false;
+  const dropTotal = draggedGuest ? (draggedAlreadyHere ? assigned : assigned + (draggedGuest.pax || 1)) : assigned;
+  const dropOver = !!draggedGuest && dropTotal > capacity;
+  const canAcceptDrop = !dropOver;
 
   const seats = seatPositions(shape, capacity, item.width, item.height);
 
@@ -348,7 +351,7 @@ export const FloorTableItemV3: React.FC<Props> = ({
             ? "0 10px 28px rgba(239, 68, 68, 0.3)"
             : "0 4px 12px rgba(0, 0, 0, 0.08)",
           transition: "box-shadow 0.2s, outline 0.15s",
-          opacity: draggedGuest && !canAcceptDrop && !isDragOver ? 0.55 : 1,
+          opacity: 1,
         }}
       >
         <span style={{ color: "white", fontSize: 14, lineHeight: 1 }}>
@@ -382,9 +385,9 @@ export const FloorTableItemV3: React.FC<Props> = ({
             zIndex: 150,
           }}
         >
-          {canAcceptDrop
-            ? `Drop to assign (${draggedGuest.pax} pax → ${assigned + draggedGuest.pax}/${capacity})`
-            : `Not enough seats: need ${draggedGuest.pax}, ${Math.max(0, availableSeats)} open`}
+          {dropOver
+            ? `\u26a0 Over capacity (${dropTotal}/${capacity})`
+            : `Drop to assign (${draggedGuest.pax} pax → ${dropTotal}/${capacity})`}
         </div>
       )}
 

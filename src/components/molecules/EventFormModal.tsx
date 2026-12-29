@@ -1,21 +1,34 @@
 // src/components/molecules/EventFormModal.tsx
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { Modal } from "./Modal";
 import { FormField } from "./FormField";
 import { Button } from "../atoms/Button";
 import {
+  createdEventGuid,
   useCreateEvent,
   useUpdateEvent,
   type Event,
 } from "../../api/hooks/useEventsApi";
 import { FormError } from "./FormError";
 import { AuthContext } from "../../context/AuthProvider";
+import { useEventContext } from "../../context/EventContext";
+
+function apiErrorOf(err: unknown): { status?: number; message?: string } {
+  const r = (err as { response?: { status?: number; data?: { message?: string } } } | null)?.response;
+  return { status: r?.status, message: r?.data?.message };
+}
+
+/** What a finished save tells its caller. `eventGuid` is the server's, never a guess. */
+export interface EventSavedResult {
+  isCreate: boolean;
+  eventGuid?: string;
+}
 
 interface EventFormModalProps {
   isOpen: boolean;
   title?: string;
   onClose: () => void;
-  onSuccess?: (evt: Event) => void;
+  onSuccess?: (result: EventSavedResult) => void;
   initial?: Event;
   className?: string;
 }
@@ -40,9 +53,14 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
   const [rsvpDueDate, setRsvpDueDate] = useState<string>(initial?.rsvpDueDate?.slice(0, 10) ?? "");
 
   const { userGuid } = useContext(AuthContext);
+  const { setEventId } = useEventContext();
   const createEvt = useCreateEvent();
   const updateEvt = useUpdateEvent();
   const [error, setError] = useState<string | null>(null);
+  // A ref, not state: two clicks can land before React re-renders with the
+  // pending flag, and each would otherwise POST a second event.
+  const submittingRef = useRef(false);
+  const errorRef = useRef<HTMLDivElement | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{
     title?: string;
     date?: string;
@@ -67,6 +85,41 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
 
   const isEdit = Boolean(initial);
 
+  // Put the failure where the user is looking (and where a screen reader is
+  // told), instead of leaving it above the fold of a long form.
+  useEffect(() => {
+    if (error) errorRef.current?.focus();
+  }, [error]);
+
+  const saveOnce = async (): Promise<EventSavedResult> => {
+    // Event date/time is stored as local (GMT+8) in the DB, so send values as-is.
+    if (isEdit && initial) {
+      await updateEvt.mutateAsync({
+        eventGuid: initial.id,
+        name: title,
+        date,
+        time,
+        description,
+        location,
+        userGuid: userGuid ?? "",
+        noOfTable,
+        rsvpDueDate: rsvpDueDate || null,
+      });
+      return { isCreate: false, eventGuid: initial.id };
+    }
+    const res = await createEvt.mutateAsync({
+      name: title,
+      date,
+      time,
+      description,
+      location,
+      userGuid: userGuid ?? "",
+      noOfTable: noOfTable.toString(),
+      rsvpDueDate: rsvpDueDate || null,
+    });
+    return { isCreate: true, eventGuid: createdEventGuid(res) };
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: typeof fieldErrors = {};
@@ -80,70 +133,27 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
       return;
     }
     setFieldErrors({});
-    // Event date/time is stored as local (GMT+8) in the DB, so send values as-is.
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setError(null);
     try {
-      if (isEdit && initial) {
-        const updated = await updateEvt.mutateAsync({
-          eventGuid: initial.id,
-          name: title,
-          date,
-          time,
-          description,
-          location,
-          userGuid: userGuid ?? "",
-          noOfTable,
-          rsvpDueDate: rsvpDueDate || null,
-        });
-        onSuccess?.(updated);
-      } else {
-        const created = await createEvt.mutateAsync({
-          name: title,
-          date,
-          time,
-          description,
-          location,
-          userGuid: userGuid ?? "",
-          noOfTable: noOfTable.toString(),
-          rsvpDueDate: rsvpDueDate || null,
-        });
-        onSuccess?.(created);
+      let result: EventSavedResult;
+      try {
+        result = await saveOnce();
+      } catch (err: unknown) {
+        if (apiErrorOf(err).status !== 401) throw err;
+        // One retry after a token refresh; a second failure falls through.
+        result = await saveOnce();
       }
+      // The list was refetched before saveOnce resolved, so this id exists in it.
+      if (result.isCreate && result.eventGuid) setEventId(result.eventGuid);
+      onSuccess?.(result);
       onClose();
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      if (err?.response?.status === 401) {
-        try {
-          if (isEdit && initial) {
-            const updated = await updateEvt.mutateAsync({
-              eventGuid: initial.id,
-              name: title,
-              date,
-              time,
-              description,
-              location,
-              userGuid: userGuid ?? "",
-              noOfTable,
-              rsvpDueDate: rsvpDueDate || null,
-            });
-            onSuccess?.(updated);
-          } else {
-            const created = await createEvt.mutateAsync({
-              name: title,
-              date,
-              time,
-              description,
-              location,
-              userGuid: userGuid ?? "",
-              noOfTable: noOfTable.toString(),
-              rsvpDueDate: rsvpDueDate || null,
-            });
-            onSuccess?.(created);
-          }
-          onClose();
-          return;
-        } catch { /* fall through to show error */ }
-      }
-      setError(err.response?.data?.message || "Something went wrong.");
+      setError(apiErrorOf(err).message || "Something went wrong.");
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -155,7 +165,11 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
       className={className}
     >
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-        {error && <FormError message={error} />}
+        {error && (
+          <div ref={errorRef} tabIndex={-1} role="alert" className="outline-none">
+            <FormError message={error} />
+          </div>
+        )}
         <FormField
           label="Title"
           value={title}

@@ -2,18 +2,45 @@
 // Renders the admin-designed RSVP layout with live form inputs for guests.
 // Visual style matches the V3 designer canvas (renderSectionContent).
 // All blocks (including attendance, guestDetails) render inline in designed order.
-// Auto-inserts default attendance/guestDetails blocks for backward compatibility.
+//
+// One reply covers a whole party. Attendance is an explicit choice
+// (unset / attending / declined), held apart from the pax text the guest is
+// typing and from the confirmed result the page shows afterwards. The pure
+// rules (visible questions, pax parsing, validation, request body) live in
+// utils/rsvpForm.ts so every entry point shares them.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { RsvpDesign, RsvpBlock } from "../../../../types/rsvpDesign";
 import type { FormFieldConfig } from "../../../../api/hooks/useFormFieldsApi";
-import type { RsvpSubmitPayload } from "../../../../api/hooks/usePublicRsvpApi";
+import type { RsvpSubmitPayload, RsvpSubmitError } from "../../../../api/hooks/usePublicRsvpApi";
 import { Spinner } from "../../../atoms/Spinner";
 import TurnstileWidget from "../../../molecules/TurnstileWidget";
+import RsvpSuccessScreen from "./RsvpSuccessScreen";
 import { isRsvpTurnstileEnabled, TURNSTILE_SITE_KEY_RSVP } from "../../../../utils/turnstile";
 import { contentWidthClass } from "../../../../utils/rsvpContentWidths";
 import { DEFAULT_BACKDROP_COLOR } from "../../../../utils/rsvpBackdrops";
 import { formatEventTime } from "../../../../utils/eventUtils";
 import { trackEventOnce } from "../../../../utils/analytics";
+import {
+  PAX_MAX,
+  PAX_MIN,
+  buildRsvpPayload,
+  guestCountLabel,
+
+  parsePaxInput,
+  resolveFormQuestions,
+  resolveShowFields,
+  resolveStandaloneQuestions,
+  resolveVisibleQuestions,
+  sanitizePhoneInput,
+  snapshotFromPayload,
+  successMessage,
+  toVisibleQuestion,
+  validateRsvpForm,
+  type AttendanceIntent,
+  type RsvpFormState,
+  type RsvpSnapshot,
+  type VisibleQuestion,
+} from "../../../../utils/rsvpForm";
 
 // Same list/order as the admin RSVP and Guest modals (RsvpFormModal.tsx,
 // GuestFormModal.tsx): Malaysia first (this app's home market), then the
@@ -40,17 +67,6 @@ const COUNTRY_CODES = [
   { code: "+966", label: "🇸🇦 +966" },
 ];
 
-// Disabled 7 Aug 2026 -- see legacyQuestionsSection in renderBlock. Typed as
-// `boolean` (not left to infer the `false` literal) on purpose: TypeScript
-// proves a literal-`false` condition statically unreachable and skips full
-// narrowing inside it, which is exactly the dead code this flag is meant to
-// keep syntactically alive for. Flip to true to reinstate.
-const LEGACY_CUSTOM_QUESTIONS_ENABLED: boolean = false;
-
-// Deliberately loose (not RFC 5322) -- just enough to catch obvious garbage
-// ("asdf") in a question typed as Email without rejecting real addresses.
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 // The native browser/mobile-keyboard hint for a question's answer input.
 // Unchanged behaviour for "number" (still the native spinner input) -- only
 // asked to fix that for the built-in Number of guests field, not every
@@ -71,8 +87,21 @@ interface Props {
   eventDate?: string;
   eventTime?: string;
   eventLocation?: string;
-  onSubmit: (payload: RsvpSubmitPayload) => Promise<void>;
-  isSubmitting: boolean;
+  /** Sends the payload. Resolves either way; the parent reports a failure via submitError. */
+  onSubmit?: (payload: RsvpSubmitPayload) => Promise<void>;
+  isSubmitting?: boolean;
+  /** Finished attempts that were sent; each change means the captcha token was spent. */
+  sentAttempts?: number;
+  /** Why the last attempt did not produce a confirmed reply. */
+  submitError?: RsvpSubmitError | null;
+  /**
+   * "preview" validates and toggles like the real form but never sends,
+   * never loads the captcha and never fires analytics; the result screen is
+   * simulated and labelled as such.
+   */
+  mode?: "live" | "preview";
+  /** After a confirmed reply: the form is replaced by a read-only note. */
+  submitted?: RsvpSnapshot | null;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -152,8 +181,14 @@ export default function RsvpFormRenderer({
   eventTime,
   eventLocation,
   onSubmit,
-  isSubmitting,
+  isSubmitting = false,
+  sentAttempts,
+  submitError = null,
+  mode = "live",
+  submitted = null,
 }: Props) {
+  const isPreview = mode === "preview";
+
   // The other half of the RSVP funnel. Fired here rather than as a pageview
   // because GoogleAnalytics.tsx excludes every /rsvp/:token URL on purpose --
   // the token in that path is the guest's credential for this invitation, and
@@ -161,10 +196,10 @@ export default function RsvpFormRenderer({
   // counted without the address ever leaving the browser.
   //
   // Once per tab: a guest who re-reads the invitation three times before
-  // replying is one guest considering it, not three arrivals.
+  // replying is one guest considering it, not three arrivals. Never in preview.
   useEffect(() => {
-    trackEventOnce("rsvp_form_viewed");
-  }, []);
+    if (!isPreview) trackEventOnce("rsvp_form_viewed");
+  }, [isPreview]);
 
   const {
     blocks: rawBlocks,
@@ -194,23 +229,15 @@ export default function RsvpFormRenderer({
   // Adaptive color scheme, matches V3 designer canvas
   const globalIsLight = globalBackgroundType === "color" && isLightColor(globalBackgroundColor);
 
-  // ── Auto-insert defaults for backward compat ──────────────────────────
+  // ── Auto-insert guest details for backward compat ─────────────────────
+  // The attendance control is NOT inserted as a block any more: a design with
+  // an attendance block uses it, otherwise the control sits at the top of the
+  // first guestDetails block. Either way the guest sees exactly one.
   const blocks = useMemo(() => {
     const result = [...rawBlocks];
-    const hasAttendance = result.some((b) => b.type === "attendance");
-    const hasGuestDetails = result.some((b) => b.type === "guestDetails");
-
-    if (!hasAttendance) {
-      result.splice(0, 0, {
-        id: "__auto_attendance__",
-        type: "attendance",
-        title: "Will you be attending?",
-        subtitle: "Please let us know",
-      });
-    }
-    if (!hasGuestDetails) {
-      const attendanceIdx = result.findIndex((b) => b.type === "attendance");
-      result.splice(attendanceIdx + 1, 0, {
+    if (!result.some((b) => b.type === "guestDetails")) {
+      const headlineIdx = result.findIndex((b) => b.type === "headline");
+      result.splice(headlineIdx + 1, 0, {
         id: "__auto_guest_details__",
         type: "guestDetails",
         title: "Your details",
@@ -221,54 +248,44 @@ export default function RsvpFormRenderer({
     return result;
   }, [rawBlocks]);
 
-  // ── Questions the guest is actually asked ───────────────────────────────
-  //
-  // 7 Aug 2026: the Questions page is now the only source of truth for which
-  // questions guests get asked -- active means asked, deactivated means not,
-  // full stop. No design-side "did the couple remember to place it" step
-  // anymore (see RsvpDesignV3Page.tsx / BlockEditor.tsx for the couple-facing
-  // side of this). A standalone formField block from a design built before
-  // this change is still honoured in its own designed position, so its
-  // question is excluded here to avoid asking it twice.
-  const formFieldBlockQuestionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const b of blocks) {
-      if (b.type === "formField" && b.questionId) ids.add(b.questionId);
-    }
-    return ids;
-  }, [blocks]);
-
-  const askedQuestions = useMemo(
-    () =>
-      formFields
-        .filter((fc) => !formFieldBlockQuestionIds.has(fc.questionId ?? fc.id ?? ""))
-        .slice()
-        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-    [formFields, formFieldBlockQuestionIds]
+  // Only the first attendance / guestDetails block renders its controls, so a
+  // duplicated block can't ask the same thing twice or reuse a DOM id.
+  const attendanceBlockId = useMemo(
+    () => blocks.find((b) => b.type === "attendance")?.id,
+    [blocks]
   );
-
-  // Only the first guestDetails block (couples can duplicate blocks) renders
-  // askedQuestions, so a duplicated block doesn't ask every question twice.
   const firstGuestDetailsBlockId = useMemo(
     () => blocks.find((b) => b.type === "guestDetails")?.id,
     [blocks]
   );
 
+  const show = useMemo(() => resolveShowFields(blocks), [blocks]);
+
+  // ── Questions the guest is actually asked ───────────────────────────────
+  // The Questions page is the only source of truth: active means asked,
+  // deactivated means not. A standalone formField block from an older design
+  // keeps its own position, so its question is excluded from the asked list.
+  const askedQuestions = useMemo(
+    () => resolveVisibleQuestions(blocks, formFields).map(toVisibleQuestion),
+    [blocks, formFields]
+  );
+  const standaloneByBlock = useMemo(
+    () => new Map(resolveStandaloneQuestions(blocks, formFields).map((q) => [q.blockId, q])),
+    [blocks, formFields]
+  );
+  // Everything visible in page order: the only list validation and the payload use.
+  const formQuestions = useMemo(
+    () => resolveFormQuestions(blocks, formFields),
+    [blocks, formFields]
+  );
+
   // ── Core fields ──────────────────────────────────────────────────────────
+  // What the guest chose, kept apart from the pax text being edited. Nothing
+  // is inferred from the pax field: clearing it is an error, never a decline.
+  const [intent, setIntent] = useState<AttendanceIntent>("unset");
   const [guestName, setGuestName] = useState("");
-  // Raw digits the guest typed, not the resolved pax count -- keeping this a
-  // string (rather than a number bound straight to the input's value) lets
-  // the field stay empty so its "Number of guests" placeholder can actually
-  // show, the same way name/phone/remarks show theirs. A number defaults to
-  // 1 and never renders empty, so it always displayed "1" instead of the
-  // placeholder even before the guest touched the field.
-  const [noOfPaxInput, setNoOfPaxInput] = useState("");
-  // Distinguishes "never touched this field" from "typed something, then
-  // cleared it": noOfPax 0 is how a guest declines (backend soft-deletes the
-  // Guest row -- see demoSeed.ts), so an explicit clear must stay 0, not fall
-  // back to the default. Only an untouched field defaults to 1 pax.
-  const [paxTouched, setPaxTouched] = useState(false);
-  const noOfPax = !paxTouched ? 1 : noOfPaxInput === "" ? 0 : parseInt(noOfPaxInput, 10);
+  // The raw text of the field, as typed. Parsed whole at submit, never salvaged.
+  const [paxInput, setPaxInput] = useState(String(PAX_MIN));
   const [countryCode, setCountryCode] = useState("+60");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [remarks, setRemarks] = useState("");
@@ -279,10 +296,18 @@ export default function RsvpFormRenderer({
   const [consentSensitiveData, setConsentSensitiveData] = useState(false);
 
   // ── Custom field answers: keyed by questionId, supports string[] for multi-select ─
+  // Kept when the guest flips to "Can't attend" and back, but only the
+  // confirmed branch is ever serialised (see buildRsvpPayload).
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
 
   // ── Validation errors ─────────────────────────────────────────────────
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const errorCount = Object.keys(errors).length;
+  const formRef = useRef<HTMLFormElement>(null);
+  const [focusTick, setFocusTick] = useState(0);
+
+  // Simulated outcome in preview mode.
+  const [previewResult, setPreviewResult] = useState<RsvpSnapshot | null>(null);
 
   // ── Music player state ─────────────────────────────────────────────────
   const [musicPlaying, setMusicPlaying] = useState(false);
@@ -290,6 +315,7 @@ export default function RsvpFormRenderer({
 
   const clearError = (key: string) =>
     setErrors((prev) => {
+      if (!(key in prev)) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
@@ -321,131 +347,123 @@ export default function RsvpFormRenderer({
     }
   };
 
-  // ── Validation ────────────────────────────────────────────────────────
-  const validate = (): boolean => {
-    const errs: Record<string, string> = {};
-
-    // Find guestDetails block to check which fields are visible
-    const guestBlock = blocks.find((b) => b.type === "guestDetails");
-    const showFields = (guestBlock?.type === "guestDetails" ? guestBlock.showFields : undefined) ?? {
-      name: true, phone: true, pax: true, remarks: true,
-    };
-
-    if (showFields.name !== false && !guestName.trim()) errs.guestName = "Name is required";
-    if (showFields.phone !== false && !phoneNumber.trim()) errs.phoneNo = "Phone number is required";
-    if (showFields.pax !== false && (Number.isNaN(noOfPax) || noOfPax < 0 || noOfPax > 99)) errs.noOfPax = "Number of guests must be between 0 and 99";
-    // Consent is only demanded when there is something to consent to: the
-    // remarks field is optional and generic, so a guest with nothing sensitive
-    // to declare must still be able to submit without ticking anything.
-    if (showFields.remarks !== false && remarks.trim() && !consentSensitiveData) {
-      errs.consentSensitiveData = "Please confirm you consent to this being processed, or clear the field";
-    }
-
-    // Validate formField blocks: required-ness, plus email format regardless
-    // of required (an optional email question a guest chose to answer should
-    // still look like an email, not be accepted as garbage).
-    blocks.forEach((block) => {
-      if (block.type !== "formField" || !block.questionId) return;
-      const cfg = formFields.find((f) => (f.questionId ?? f.id) === block.questionId);
-      // Must mirror renderBlock: a block whose question is hidden or deleted is not
-      // rendered, so validating it would demand an answer to an invisible field and
-      // wedge the form shut (older designs can still carry `required: true` on it).
-      if (!cfg) return;
-      const required = block.required ?? cfg.isRequired ?? false;
-
-      const val = answers[block.questionId];
-      const isEmpty = Array.isArray(val) ? val.length === 0 : !(val ?? "").trim();
-      if (required && isEmpty) {
-        errs[block.questionId] = `${block.label || cfg?.label || "This field"} is required`;
-        return;
+  // Switching branch drops errors that only belonged to the branch that just
+  // went away (attendance prompt, pax, party questions); identity and consent
+  // errors still apply to both, and every value the guest typed stays.
+  const selectIntent = (next: AttendanceIntent) => {
+    setIntent(next);
+    setErrors((prev) => {
+      const keep: Record<string, string> = {};
+      for (const k of ["guestName", "phoneNo", "consentSensitiveData"]) {
+        if (prev[k]) keep[k] = prev[k];
       }
-      if (!isEmpty && cfg.typeKey === "email" && !EMAIL_PATTERN.test((val as string).trim())) {
-        errs[block.questionId] = `${block.label || cfg?.label || "This field"} must be a valid email address`;
-      }
+      return keep;
     });
+  };
 
-    // Disabled 7 Aug 2026 along with the customQuestions render branch below --
-    // kept in case per-instance overrides come back. Superseded by the
-    // askedQuestions check right after, which now covers every active question.
-    if (LEGACY_CUSTOM_QUESTIONS_ENABLED) {
-      blocks.forEach((block) => {
-        if (block.type !== "guestDetails" || !block.customQuestions) return;
-        block.customQuestions.forEach((q) => {
-          if (!q.questionId) return;
-          const cfg = formFields.find((f) => (f.questionId ?? f.id) === q.questionId);
-          if (!cfg) return;   // hidden or deleted, so not rendered and not validated
-          const required = q.required ?? cfg.isRequired ?? false;
-          if (!required) return;
-          const val = answers[q.questionId];
-          const isEmpty = Array.isArray(val) ? val.length === 0 : !(val ?? "").trim();
-          if (isEmpty) {
-            errs[q.questionId] = `${q.label || cfg?.label || "This field"} is required`;
-          }
-        });
-      });
+  const paxParsed = parsePaxInput(paxInput);
+  const stepPax = (delta: 1 | -1) => {
+    clearError("noOfPax");
+    if (!paxParsed.ok) {
+      setPaxInput(String(PAX_MIN));
+      return;
     }
-
-    // Every active question the guest is asked (see askedQuestions above) is
-    // rendered now, not just the required ones, so the required check has to
-    // happen here rather than being implied by membership of the list. Email
-    // format is checked regardless of required, same reasoning as formField
-    // blocks above.
-    askedQuestions.forEach((fc) => {
-      const id = fc.questionId ?? fc.id ?? "";
-      const val = answers[id];
-      const isEmpty = Array.isArray(val) ? val.length === 0 : !(val ?? "").trim();
-      if (fc.isRequired && isEmpty) {
-        errs[id] = `${fc.label || fc.text || "This field"} is required`;
-        return;
-      }
-      if (!isEmpty && fc.typeKey === "email" && !EMAIL_PATTERN.test((val as string).trim())) {
-        errs[id] = `${fc.label || fc.text || "This field"} must be a valid email address`;
-      }
-    });
-
-    setErrors(errs);
-    return Object.keys(errs).length === 0;
+    setPaxInput(String(Math.min(PAX_MAX, Math.max(PAX_MIN, paxParsed.value + delta))));
   };
 
   // ── CAPTCHA (Cloudflare Turnstile) ────────────────────────────────────
+  // Preview never loads it: nothing is sent, so there is nothing to verify.
+  const captchaActive = isRsvpTurnstileEnabled && !isPreview;
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
-  // Bumping this remounts the widget to obtain a fresh single-use token after a failed submit.
+  // Bumping this remounts the widget to obtain a fresh single-use token after a
+  // failed submit or an expiry. A used token is never sent twice.
   const [captchaNonce, setCaptchaNonce] = useState(0);
   // Set when the widget can't load (e.g. guest network blocks Cloudflare) so we can
   // show a fallback instead of leaving the guest with a silently-disabled button.
   const [captchaError, setCaptchaError] = useState(false);
+  const [captchaExpired, setCaptchaExpired] = useState(false);
 
-  // The parent handles submit errors and keeps this component mounted on failure.
-  // Detect a finished-but-still-mounted attempt (isSubmitting true→false) and refresh
-  // the widget, since the token was consumed. On success the parent unmounts us.
+  // The parent keeps this component mounted on failure. Detect a finished
+  // attempt (isSubmitting true to false) and refresh the widget, since the token
+  // was consumed. On success the parent swaps this screen out.
+  // With `sentAttempts` (the live form) the refresh follows each sent attempt
+  // exactly, even one that fails before a "Sending" render. Without it (older
+  // callers) the isSubmitting edge is used.
   const prevSubmittingRef = useRef(false);
   useEffect(() => {
+    if (sentAttempts !== undefined) return;
     if (prevSubmittingRef.current && !isSubmitting) {
       setCaptchaToken(null);
       setCaptchaNonce((n) => n + 1);
     }
     prevSubmittingRef.current = isSubmitting;
-  }, [isSubmitting]);
+  }, [isSubmitting, sentAttempts]);
+  // A new sent attempt finished: drop the spent token and remount the widget.
+  // (Adjusted during render, React's pattern for state that follows a prop.)
+  const [seenAttempts, setSeenAttempts] = useState(sentAttempts);
+  if (sentAttempts !== seenAttempts) {
+    setSeenAttempts(sentAttempts);
+    if (sentAttempts) {
+      setCaptchaToken(null);
+      setCaptchaNonce((n) => n + 1);
+    }
+  }
+
+  // After a failed validation, move to the first problem (document order; the
+  // attendance choice wins because everything else hangs off it).
+  useEffect(() => {
+    if (!focusTick) return;
+    const root = formRef.current;
+    if (!root) return;
+    const target =
+      root.querySelector<HTMLElement>('[data-rsvp-attendance][aria-invalid="true"]') ??
+      root.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+  }, [focusTick]);
 
   // ── Submit ────────────────────────────────────────────────────────────
+  // Synchronous guard: a double click or a repeated Enter lands before React
+  // has re-rendered `disabled`, so the ref is what makes one user action at
+  // most one POST.
+  const submitLock = useRef(false);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validate()) return;
-    if (isRsvpTurnstileEnabled && !captchaToken) return;
-    await onSubmit({
-      eventId,
-      guestName: guestName.trim(),
-      noOfPax,
-      // Digits-only, no "+", matching the format the admin RSVP/Guest modals write
-      // (RsvpFormModal.tsx, GuestFormModal.tsx parse both this and the legacy "+"-prefixed form).
-      phoneNo: phoneNumber.trim() ? `${countryCode.replace(/^\+/, "")}${phoneNumber.trim()}` : "",
-      remarks: remarks.trim(),
-      answers,
-      // undefined (not false) when remarks is empty: nothing was offered, so
-      // there was nothing to consent to -- see RsvpSubmitPayload's doc comment.
-      consentSensitiveData: remarks.trim() ? consentSensitiveData : undefined,
-      captchaToken: captchaToken ?? undefined,
-    });
+    if (submitLock.current || isSubmitting || submitted) return;
+    submitLock.current = true;
+    try {
+      const state: RsvpFormState = {
+        intent,
+        name: guestName,
+        countryCode,
+        phone: phoneNumber,
+        paxInput,
+        remarks,
+        consent: consentSensitiveData,
+        answers,
+      };
+      const errs = validateRsvpForm(state, formQuestions, show);
+      setErrors(errs);
+      if (Object.keys(errs).length > 0) {
+        setFocusTick((n) => n + 1);
+        return;
+      }
+      if (captchaActive && !captchaToken) return; // the status line explains why
+      const payload = buildRsvpPayload(state, formQuestions, {
+        eventId,
+        show,
+        captchaToken,
+      });
+      if (isPreview) {
+        setPreviewResult(snapshotFromPayload(payload));
+        return;
+      }
+      await onSubmit?.(payload);
+    } finally {
+      submitLock.current = false;
+    }
   };
 
   // ── Shared input style (matches V3 designer) ─────────────────────────
@@ -467,26 +485,250 @@ export default function RsvpFormRenderer({
     [blocks]
   );
 
-  const submitDisabled = isSubmitting || (isRsvpTurnstileEnabled && !captchaToken);
+  const submitDisabled = isSubmitting || !!submitted || (captchaActive && !captchaToken);
 
-  const captchaSection = isRsvpTurnstileEnabled ? (
+  const captchaSection = captchaActive ? (
     <div className="flex flex-col items-center gap-2 pt-2">
       <TurnstileWidget
         key={captchaNonce}
         action="rsvp"
         siteKey={TURNSTILE_SITE_KEY_RSVP}
-        onVerify={(t) => { setCaptchaToken(t); setCaptchaError(false); }}
-        onExpire={() => setCaptchaToken(null)}
+        onVerify={(t) => { setCaptchaToken(t); setCaptchaError(false); setCaptchaExpired(false); }}
+        onExpire={() => { setCaptchaToken(null); setCaptchaExpired(true); setCaptchaNonce((n) => n + 1); }}
         onError={() => { setCaptchaToken(null); setCaptchaError(true); }}
       />
-      {captchaError && (
-        <p className="text-center text-xs text-rose-400">
-          Couldn't load the verification. Please refresh the page, or disable any
-          ad/tracker blocker and try again.
+      {/* The button is disabled until a token arrives, so say why and what to do. */}
+      {captchaError ? (
+        <p data-testid="rsvp-captcha-status" className="text-center text-xs text-rose-400">
+          We couldn't load the verification. Check your connection or turn off any
+          ad/tracker blocker, then{" "}
+          <button
+            type="button"
+            className="underline underline-offset-2"
+            onClick={() => { setCaptchaError(false); setCaptchaNonce((n) => n + 1); }}
+          >
+            try again
+          </button>
+          .
         </p>
-      )}
+      ) : !captchaToken ? (
+        <p data-testid="rsvp-captcha-status" className="text-center text-xs text-white/60">
+          {captchaExpired
+            ? "The verification expired. Please wait for a new check to finish."
+            : "Waiting for the verification to finish..."}
+        </p>
+      ) : null}
     </div>
   ) : null;
+
+  // Error count, and the reason the last attempt did not go through. Rendered
+  // next to whichever button submits.
+  const submitFeedback =
+    errorCount > 0 || submitError ? (
+      <div className="space-y-2 text-center">
+        {errorCount > 0 && (
+          <p role="alert" data-testid="rsvp-error-summary" className="text-xs font-semibold text-rose-400">
+            {errorCount === 1 ? "1 thing needs your attention" : `${errorCount} things need your attention`}
+          </p>
+        )}
+        {submitError && (
+          <p
+            role="alert"
+            data-testid="rsvp-submit-error"
+            data-kind={submitError.kind}
+            className="text-xs text-rose-400"
+          >
+            {submitError.message}
+          </p>
+        )}
+      </div>
+    ) : null;
+
+  // ── Field helpers: ids, aria wiring, inline errors ────────────────────
+  const fid = (k: string) => `rsvp-f-${k}`;
+  const eid = (k: string) => `rsvp-e-${k}`;
+  const invalidProps = (k: string, extraDescribedBy?: string) => ({
+    "aria-invalid": errors[k] ? (true as const) : undefined,
+    "aria-describedby":
+      [errors[k] ? eid(k) : "", extraDescribedBy ?? ""].filter(Boolean).join(" ") || undefined,
+  });
+  const fieldError = (k: string) =>
+    errors[k] ? (
+      <p id={eid(k)} data-testid={`rsvp-error-${k}`} className="text-[11px] mt-1 text-rose-400">
+        {errors[k]}
+      </p>
+    ) : null;
+
+  // ── One question, shared by standalone blocks and the asked list ─────
+  const renderQuestion = (
+    q: VisibleQuestion,
+    clr: ReturnType<typeof getColorScheme>,
+    variant: "block" | "inline"
+  ) => {
+    const id = q.id;
+    const labelId = `rsvp-l-${id}`;
+    const hintId = `rsvp-h-${id}`;
+    const current = answers[id];
+    const checkedValues: string[] = Array.isArray(current) ? current : current ? [current] : [];
+    const isCheckboxGroup = q.typeKey === "checkbox" && q.options.length > 0;
+    const isRadioGroup = q.typeKey === "radio" && q.options.length > 0;
+    const isSelect = q.typeKey === "select";
+    const borderColor = errors[id] ? "#f43f5e" : clr.inputBdr;
+    const controlStyle = { background: clr.inputBg, border: `1px solid ${borderColor}`, color: clr.heading };
+    const labelCls =
+      variant === "block"
+        ? "block text-[11px] font-bold uppercase tracking-wider mb-2"
+        : "block text-[11px] font-semibold";
+    const labelStyle = { color: variant === "block" ? clr.muted : clr.body };
+    const star = q.required ? (
+      <span aria-hidden className="ml-1" style={{ color: accentColor }}>*</span>
+    ) : null;
+    const describedBy = q.hint ? hintId : undefined;
+    const groupCls = "flex flex-wrap gap-x-4 gap-y-1.5 rounded outline-none scroll-mt-24";
+
+    return (
+      <div key={id} className="space-y-1.5" data-question-id={id}>
+        {isCheckboxGroup || isRadioGroup ? (
+          <span id={labelId} className={labelCls} style={labelStyle}>{q.label}{star}</span>
+        ) : (
+          <label htmlFor={fid(id)} className={labelCls} style={labelStyle}>{q.label}{star}</label>
+        )}
+        {isCheckboxGroup ? (
+          <div
+            id={fid(id)}
+            role="group"
+            aria-labelledby={labelId}
+            tabIndex={-1}
+            className={groupCls}
+            {...invalidProps(id, describedBy)}
+          >
+            {q.options.map((opt) => (
+              <label key={opt} className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={checkedValues.includes(opt)}
+                  onChange={() => toggleCheckboxAnswer(id, opt)}
+                  className="h-4 w-4 rounded"
+                  style={{ accentColor }}
+                />
+                <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
+              </label>
+            ))}
+          </div>
+        ) : isRadioGroup ? (
+          <div
+            id={fid(id)}
+            role="radiogroup"
+            aria-labelledby={labelId}
+            aria-required={q.required || undefined}
+            tabIndex={-1}
+            className={groupCls}
+            {...invalidProps(id, describedBy)}
+          >
+            {q.options.map((opt) => (
+              <label key={opt} className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="radio"
+                  name={`rsvp-q-${id}`}
+                  checked={current === opt}
+                  onChange={() => setAnswer(id, opt)}
+                  className="h-4 w-4"
+                  style={{ accentColor }}
+                />
+                <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
+              </label>
+            ))}
+          </div>
+        ) : isSelect ? (
+          <select
+            id={fid(id)}
+            value={(current as string) ?? ""}
+            onChange={(e) => setAnswer(id, e.target.value)}
+            className={inputCls}
+            style={controlStyle}
+            {...invalidProps(id, describedBy)}
+          >
+            <option value="" style={optionStyle}>{q.placeholder || "Select..."}</option>
+            {q.options.map((opt) => (
+              <option key={opt} value={opt} style={optionStyle}>{opt}</option>
+            ))}
+          </select>
+        ) : (
+          <input
+            id={fid(id)}
+            type={htmlInputType(q.typeKey)}
+            value={(current as string) ?? ""}
+            onChange={(e) => setAnswer(id, e.target.value)}
+            placeholder={q.placeholder || (variant === "block" ? "Guest response here..." : q.label)}
+            className={inputCls}
+            style={controlStyle}
+            {...invalidProps(id, describedBy)}
+          />
+        )}
+        {q.hint && <p id={hintId} className="text-[10px]" style={{ color: clr.faint }}>{q.hint}</p>}
+        {fieldError(id)}
+      </div>
+    );
+  };
+
+  // ── The one attendance control ───────────────────────────────────────
+  const attendanceControl = (
+    clr: ReturnType<typeof getColorScheme>,
+    title: string,
+    subtitle?: string
+  ) => {
+    const options: Array<{ value: "attending" | "declined"; label: string }> = [
+      { value: "attending", label: "Attending" },
+      { value: "declined", label: "Can't attend" },
+    ];
+    return (
+      <div>
+        <p id="rsvp-attendance-label" className="text-[13px] font-semibold mb-1" style={{ color: clr.heading }}>
+          {title}
+        </p>
+        {subtitle && <p className="text-xs mb-2" style={{ color: clr.muted }}>{subtitle}</p>}
+        <p className="text-[11px] mb-3" style={{ color: clr.body, opacity: 0.7 }}>
+          One reply covers your entire party.
+        </p>
+        <div
+          id={fid("attendance")}
+          data-rsvp-attendance
+          role="radiogroup"
+          aria-labelledby="rsvp-attendance-label"
+          aria-required="true"
+          tabIndex={-1}
+          className="grid grid-cols-2 gap-2 rounded-xl outline-none scroll-mt-24"
+          {...invalidProps("attendance")}
+        >
+          {options.map(({ value, label }) => {
+            const selected = intent === value;
+            return (
+              <label
+                key={value}
+                className="relative flex cursor-pointer items-center justify-center rounded-xl px-3 py-3 text-[13px] font-semibold transition-colors focus-within:ring-2 focus-within:ring-sky-400"
+                style={{
+                  background: selected ? `${accentColor}33` : clr.inputBg,
+                  border: `1px solid ${errors.attendance ? "#f43f5e" : selected ? accentColor : clr.inputBdr}`,
+                  color: clr.heading,
+                }}
+              >
+                <input
+                  type="radio"
+                  name="rsvp-attendance"
+                  value={value}
+                  checked={selected}
+                  onChange={() => selectIntent(value)}
+                  className="sr-only"
+                />
+                {label}
+              </label>
+            );
+          })}
+        </div>
+        {fieldError("attendance")}
+      </div>
+    );
+  };
 
   // ── Render a single design block ──────────────────────────────────────
   const renderBlock = (block: RsvpBlock): React.ReactNode => {
@@ -543,214 +785,168 @@ export default function RsvpFormRenderer({
         </div>
       );
     } else if (block.type === "attendance") {
-      // Attendance (status) is not supported by the API, so skip rendering
-      return null;
-    } else if (block.type === "guestDetails") {
-      // Captured once, narrowed to the guestDetails variant -- TypeScript's
-      // narrowing of `block` itself doesn't reliably survive this far into such
-      // a long branch, so every guestDetails-only field below reads from this
-      // instead of `block` directly.
-      const guestBlock = block;
-      const show = guestBlock.showFields ?? { name: true, phone: true, pax: true, remarks: true };
-      // Plain local (not a repeated guestBlock.customQuestions property access) --
-      // TypeScript's narrowing of a property path doesn't reliably survive into
-      // the .map() closure below, but a local variable's does.
-      const legacyCustomQuestions = guestBlock.customQuestions;
-
-      // Disabled 7 Aug 2026: per-instance custom-question placement retired in
-      // favour of the Questions page being the only source of truth (see
-      // askedQuestions below). Kept as a real `if` (not an inline `{cond && }`
-      // in the JSX) because TypeScript's narrowing of legacyCustomQuestions
-      // doesn't survive into a JSX `&&` chain reliably; a plain `if` avoids
-      // that. Left in place in case per-instance overrides (custom
-      // wording/placeholder per design) come back later.
-      let legacyQuestionsSection: React.ReactNode = null;
-      if (LEGACY_CUSTOM_QUESTIONS_ENABLED && legacyCustomQuestions && legacyCustomQuestions.length > 0) {
-        legacyQuestionsSection = (
-          <div className="mt-5 pt-5 border-t space-y-3" style={{ borderColor: clr.inputBdr }}>
-            <p className="text-[10px] uppercase tracking-[0.28em] font-semibold" style={{ color: accentColor }}>
-              Additional questions
-            </p>
-            {legacyCustomQuestions.map((q) => {
-              if (!q.questionId) {
-                // Free-form question with no linked config, so render as plain text input
-                // (won't be submitted because there's no questionId to key against)
-                return (
-                  <div key={q.id} className="space-y-1.5">
-                    <label className="block text-[11px] font-semibold" style={{ color: clr.body }}>
-                      {q.label || "Question"}{q.required && <span className="ml-1" style={{ color: accentColor }}>*</span>}
-                    </label>
-                    <input
-                      type="text"
-                      placeholder={q.placeholder || "Your answer..."}
-                      className={inputCls}
-                      style={{ background: clr.inputBg, border: `1px solid ${clr.inputBdr}`, color: clr.heading }}
-                    />
-                    {q.hint && <p className="text-[10px]" style={{ color: clr.faint }}>{q.hint}</p>}
-                  </div>
-                );
-              }
-
-              const qid = q.questionId;
-              const cfg = formFields.find((f) => (f.questionId ?? f.id) === qid);
-              // Hidden or deleted, same reasoning as the formField block above.
-              if (!cfg) return null;
-
-              const rawOpts = cfg.options ?? undefined;
-              const opts = Array.isArray(rawOpts)
-                ? rawOpts
-                : typeof rawOpts === "string"
-                ? rawOpts.split(",").map((s) => s.trim())
-                : undefined;
-              const fieldType = cfg.typeKey ?? "text";
-              const fieldLabel = q.label || cfg.label || cfg.text || "Custom field";
-              const fieldRequired = q.required ?? cfg.isRequired ?? false;
-              const isCheckboxGroup = fieldType === "checkbox" && !!opts && opts.length > 0;
-              const isRadioGroup = fieldType === "radio" && !!opts && opts.length > 0;
-              const isSelect = fieldType === "select";
-              const currentAnswer = answers[qid];
-              const checkedValues: string[] = Array.isArray(currentAnswer)
-                ? currentAnswer
-                : currentAnswer
-                ? [currentAnswer as string]
-                : [];
-
-              return (
-                <div key={q.id} className="space-y-1.5">
-                  <label className="block text-[11px] font-semibold" style={{ color: clr.body }}>
-                    {fieldLabel}{fieldRequired && <span className="ml-1" style={{ color: accentColor }}>*</span>}
-                  </label>
-                  {isCheckboxGroup ? (
-                    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                      {opts!.map((opt) => (
-                        <label key={opt} className="flex cursor-pointer items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={checkedValues.includes(opt)}
-                            onChange={() => toggleCheckboxAnswer(qid, opt)}
-                            className="h-4 w-4 rounded"
-                            style={{ accentColor }}
-                          />
-                          <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                        </label>
-                      ))}
-                    </div>
-                  ) : isRadioGroup ? (
-                    <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                      {opts!.map((opt) => (
-                        <label key={opt} className="flex cursor-pointer items-center gap-2">
-                          <input
-                            type="radio"
-                            name={qid}
-                            checked={currentAnswer === opt}
-                            onChange={() => setAnswer(qid, opt)}
-                            className="h-4 w-4"
-                            style={{ accentColor }}
-                          />
-                          <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                        </label>
-                      ))}
-                    </div>
-                  ) : isSelect ? (
-                    <select
-                      value={(currentAnswer as string) ?? ""}
-                      onChange={(e) => setAnswer(qid, e.target.value)}
-                      className={inputCls}
-                      style={{ background: clr.inputBg, border: `1px solid ${errors[qid] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                    >
-                      <option value="" style={optionStyle}>{q.placeholder || "Select..."}</option>
-                      {opts?.map((opt) => (
-                        <option key={opt} value={opt} style={optionStyle}>{opt}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type={htmlInputType(fieldType)}
-                      value={(currentAnswer as string) ?? ""}
-                      onChange={(e) => setAnswer(qid, e.target.value)}
-                      placeholder={q.placeholder || "Your answer..."}
-                      className={inputCls}
-                      style={{ background: clr.inputBg, border: `1px solid ${errors[qid] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                    />
-                  )}
-                  {q.hint && <p className="text-[10px]" style={{ color: clr.faint }}>{q.hint}</p>}
-                  {errors[qid] && <p className="text-[11px] text-rose-400">{errors[qid]}</p>}
-                </div>
-              );
-            })}
-          </div>
-        );
-      }
-
+      // Only the first attendance block carries the control. After a confirmed
+      // reply the form is gone (see the note in the guestDetails block).
+      if (block.id !== attendanceBlockId || submitted) return null;
       inner = (
         <div className="px-8 py-8">
-          <p className="text-[13px] font-semibold mb-1" style={{ color: clr.heading }}>{block.title || "Guest Information"}</p>
-          {block.subtitle && <p className="text-xs mb-4" style={{ color: clr.muted }}>{block.subtitle}</p>}
-          {!block.subtitle && <div className="mb-4" />}
-          <div className="space-y-2">
-            {show.name !== false && (
-              <div>
-                <input
-                  type="text"
-                  value={guestName}
-                  onChange={(e) => { setGuestName(e.target.value); clearError("guestName"); }}
-                  placeholder="Full name"
-                  className={inputCls}
-                  style={{ background: clr.inputBg, border: `1px solid ${errors.guestName ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                />
-                {errors.guestName && <p className="text-[11px] mt-1 text-rose-400">{errors.guestName}</p>}
-              </div>
-            )}
-            {show.phone !== false && (
-              <div>
-                <div className="flex gap-2">
-                  <select
-                    value={countryCode}
-                    onChange={(e) => setCountryCode(e.target.value)}
-                    className="w-[5.5rem] shrink-0 rounded-xl px-2 py-3 text-[13px] bg-transparent outline-none"
-                    style={{ background: clr.inputBg, border: `1px solid ${clr.inputBdr}`, color: clr.heading }}
-                  >
-                    {COUNTRY_CODES.map(({ code, label }) => (
-                      <option key={code} value={code} style={optionStyle}>{label}</option>
-                    ))}
-                  </select>
+          {attendanceControl(clr, block.title || "Will you be joining us?", block.subtitle)}
+        </div>
+      );
+    } else if (block.type === "guestDetails") {
+      // Duplicated blocks would repeat every input and DOM id; the first one is the form.
+      if (block.id !== firstGuestDetailsBlockId) return null;
+      const attending = intent === "attending";
+
+      if (submitted) {
+        inner = (
+          <div data-testid="rsvp-replied-note" role="status" className="px-8 py-10 text-center space-y-2">
+            <p className="text-[13px] font-semibold" style={{ color: clr.heading }}>
+              You've already replied
+            </p>
+            <p className="text-xs leading-relaxed" style={{ color: clr.body }}>
+              {successMessage(submitted)}
+            </p>
+            <p className="text-[11px]" style={{ color: clr.muted }}>
+              To change your reply, please contact the host.
+            </p>
+          </div>
+        );
+      } else {
+        inner = (
+          <div className="px-8 py-8">
+            <p className="text-[13px] font-semibold mb-1" style={{ color: clr.heading }}>{block.title || "Guest Information"}</p>
+            {block.subtitle && <p className="text-xs mb-4" style={{ color: clr.muted }}>{block.subtitle}</p>}
+            {!block.subtitle && <div className="mb-4" />}
+
+            {/* No attendance block in the design: the choice leads this card. */}
+            {!attendanceBlockId && <div className="mb-5">{attendanceControl(clr, "Will you be joining us?")}</div>}
+
+            <div className="space-y-2">
+              {show.name && (
+                <div>
                   <input
-                    type="tel"
-                    value={phoneNumber}
-                    onChange={(e) => { setPhoneNumber(e.target.value); clearError("phoneNo"); }}
-                    placeholder="Phone number"
+                    id={fid("guestName")}
+                    type="text"
+                    aria-label="Full name"
+                    autoComplete="name"
+                    value={guestName}
+                    onChange={(e) => { setGuestName(e.target.value); clearError("guestName"); }}
+                    placeholder="Full name"
                     className={inputCls}
-                    style={{ background: clr.inputBg, border: `1px solid ${errors.phoneNo ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
+                    style={{ background: clr.inputBg, border: `1px solid ${errors.guestName ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
+                    {...invalidProps("guestName")}
                   />
+                  {fieldError("guestName")}
                 </div>
-                {errors.phoneNo && <p className="text-[11px] mt-1 text-rose-400">{errors.phoneNo}</p>}
+              )}
+              {show.phone && (
+                <div>
+                  <div className="flex gap-2">
+                    <select
+                      aria-label="Country code"
+                      value={countryCode}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        setCountryCode(code);
+                        setPhoneNumber((p) => sanitizePhoneInput(code, p));
+                      }}
+                      className="w-[5.5rem] shrink-0 rounded-xl px-2 py-3 text-[13px] bg-transparent outline-none"
+                      style={{ background: clr.inputBg, border: `1px solid ${clr.inputBdr}`, color: clr.heading }}
+                    >
+                      {COUNTRY_CODES.map(({ code, label }) => (
+                        <option key={code} value={code} style={optionStyle}>{label}</option>
+                      ))}
+                    </select>
+                    <input
+                      id={fid("phoneNo")}
+                      type="tel"
+                      inputMode="numeric"
+                      aria-label="Phone number"
+                      autoComplete="tel-national"
+                      value={phoneNumber}
+                      // Digits only. A pasted "+60..." under +60 loses its prefix so
+                      // the country code is never sent twice.
+                      onChange={(e) => { setPhoneNumber(sanitizePhoneInput(countryCode, e.target.value)); clearError("phoneNo"); }}
+                      placeholder="Phone number"
+                      className={inputCls}
+                      style={{ background: clr.inputBg, border: `1px solid ${errors.phoneNo ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
+                      {...invalidProps("phoneNo")}
+                    />
+                  </div>
+                  {fieldError("phoneNo")}
+                </div>
+              )}
+
+              {/* Party size: attending only. */}
+              {attending && show.pax && (
+                <div data-testid="rsvp-pax">
+                  <label htmlFor={fid("noOfPax")} className="block text-[11px] font-semibold mb-1.5" style={{ color: clr.body }}>
+                    Total attending, including you
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Fewer guests"
+                      disabled={paxParsed.ok && paxParsed.value <= PAX_MIN}
+                      onClick={() => stepPax(-1)}
+                      className="h-11 w-11 shrink-0 rounded-xl text-lg font-semibold disabled:opacity-30"
+                      style={{ background: clr.inputBg, border: `1px solid ${clr.inputBdr}`, color: clr.heading }}
+                    >
+                      {"\u2212"}
+                    </button>
+                    <input
+                      id={fid("noOfPax")}
+                      // Plain text, not type="number": no native spinner, and the raw
+                      // text is kept so "1e1" or "2a3" can be refused instead of coerced.
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={paxInput}
+                      onChange={(e) => { setPaxInput(e.target.value); clearError("noOfPax"); }}
+                      className={`${inputCls} text-center`}
+                      style={{ background: clr.inputBg, border: `1px solid ${errors.noOfPax ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
+                      {...invalidProps("noOfPax")}
+                    />
+                    <button
+                      type="button"
+                      aria-label="More guests"
+                      disabled={paxParsed.ok && paxParsed.value >= PAX_MAX}
+                      onClick={() => stepPax(1)}
+                      className="h-11 w-11 shrink-0 rounded-xl text-lg font-semibold disabled:opacity-30"
+                      style={{ background: clr.inputBg, border: `1px solid ${clr.inputBdr}`, color: clr.heading }}
+                    >
+                      +
+                    </button>
+                  </div>
+                  {fieldError("noOfPax")}
+                </div>
+              )}
+              {/* A design with no pax field: a single guest, said out loud. */}
+              {attending && !show.pax && (
+                <p data-testid="rsvp-pax-fixed" className="text-[13px]" style={{ color: clr.body }}>
+                  Attending: {guestCountLabel(1)}
+                </p>
+              )}
+            </div>
+
+            {/* Party questions: attending only, live from the Questions page. Only
+                the first guestDetails block renders them. */}
+            {attending && askedQuestions.length > 0 && (
+              <div className="mt-5 pt-5 border-t space-y-3" style={{ borderColor: clr.inputBdr }}>
+                <p className="text-[10px] uppercase tracking-[0.28em] font-semibold" style={{ color: accentColor }}>
+                  Additional questions
+                </p>
+                {askedQuestions.map((q) => renderQuestion(q, clr, "inline"))}
               </div>
             )}
-            {show.pax !== false && (
-              <div>
+
+            {show.remarks && (
+              <div className="mt-4">
                 <input
-                  // Plain text with digits-only filtering, not type="number" --
-                  // that draws native up/down spinner arrows the couple didn't want.
+                  id={fid("remarks")}
                   type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  value={noOfPaxInput}
-                  onChange={(e) => {
-                    setNoOfPaxInput(e.target.value.replace(/\D/g, ""));
-                    setPaxTouched(true);
-                    clearError("noOfPax");
-                  }}
-                  placeholder="Number of guests"
-                  className={inputCls}
-                  style={{ background: clr.inputBg, border: `1px solid ${errors.noOfPax ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                />
-                {errors.noOfPax && <p className="text-[11px] mt-1 text-rose-400">{errors.noOfPax}</p>}
-              </div>
-            )}
-            {show.remarks !== false && (
-              <div>
-                <input
-                  type="text"
+                  aria-label="Remarks"
                   value={remarks}
                   onChange={(e) => {
                     const next = e.target.value;
@@ -775,11 +971,13 @@ export default function RsvpFormRenderer({
                 {remarks.trim() && (
                   <label className="mt-2 flex cursor-pointer items-start gap-2">
                     <input
+                      id={fid("consentSensitiveData")}
                       type="checkbox"
                       checked={consentSensitiveData}
                       onChange={(e) => { setConsentSensitiveData(e.target.checked); clearError("consentSensitiveData"); }}
                       className="mt-0.5 h-4 w-4 rounded flex-shrink-0"
                       style={{ accentColor }}
+                      {...invalidProps("consentSensitiveData")}
                     />
                     <span className="text-[12px]" style={{ color: clr.body }}>
                       I consent to the processing of the dietary, health or
@@ -787,224 +985,30 @@ export default function RsvpFormRenderer({
                     </span>
                   </label>
                 )}
-                {errors.consentSensitiveData && (
-                  <p className="text-[11px] mt-1 text-rose-400">{errors.consentSensitiveData}</p>
-                )}
+                {fieldError("consentSensitiveData")}
               </div>
             )}
           </div>
-
-          {legacyQuestionsSection}
-
-          {/* Every active question, live from the Questions page -- see
-              askedQuestions above. Only the first guestDetails block renders
-              these, so a duplicated block doesn't ask twice. */}
-          {block.id === firstGuestDetailsBlockId && askedQuestions.length > 0 && (
-            <div className="mt-5 pt-5 border-t space-y-3" style={{ borderColor: clr.inputBdr }}>
-              <p className="text-[10px] uppercase tracking-[0.28em] font-semibold" style={{ color: accentColor }}>
-                Additional questions
-              </p>
-              {askedQuestions.map((fc) => {
-                const qid = fc.questionId ?? fc.id ?? "";
-                const rawOpts = fc.options ?? undefined;
-                const opts = Array.isArray(rawOpts)
-                  ? rawOpts
-                  : typeof rawOpts === "string"
-                  ? rawOpts.split(",").map((s) => s.trim())
-                  : undefined;
-                const fieldType = fc.typeKey ?? "text";
-                const fieldLabel = fc.label || fc.text || "Question";
-                const isCheckboxGroup = fieldType === "checkbox" && !!opts && opts.length > 0;
-                const isRadioGroup = fieldType === "radio" && !!opts && opts.length > 0;
-                const isSelect = fieldType === "select";
-                const currentAnswer = answers[qid];
-                const checkedValues: string[] = Array.isArray(currentAnswer)
-                  ? currentAnswer
-                  : currentAnswer
-                  ? [currentAnswer as string]
-                  : [];
-
-                return (
-                  <div key={qid} className="space-y-1.5">
-                    <label className="block text-[11px] font-semibold" style={{ color: clr.body }}>
-                      {fieldLabel}{fc.isRequired && <span className="ml-1" style={{ color: accentColor }}>*</span>}
-                    </label>
-                    {isCheckboxGroup ? (
-                      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                        {opts!.map((opt) => (
-                          <label key={opt} className="flex cursor-pointer items-center gap-2">
-                            <input
-                              type="checkbox"
-                              checked={checkedValues.includes(opt)}
-                              onChange={() => toggleCheckboxAnswer(qid, opt)}
-                              className="h-4 w-4 rounded"
-                              style={{ accentColor }}
-                            />
-                            <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                          </label>
-                        ))}
-                      </div>
-                    ) : isRadioGroup ? (
-                      <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                        {opts!.map((opt) => (
-                          <label key={opt} className="flex cursor-pointer items-center gap-2">
-                            <input
-                              type="radio"
-                              name={qid}
-                              checked={currentAnswer === opt}
-                              onChange={() => setAnswer(qid, opt)}
-                              className="h-4 w-4"
-                              style={{ accentColor }}
-                            />
-                            <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                          </label>
-                        ))}
-                      </div>
-                    ) : isSelect ? (
-                      <select
-                        value={(currentAnswer as string) ?? ""}
-                        onChange={(e) => setAnswer(qid, e.target.value)}
-                        className={inputCls}
-                        style={{ background: clr.inputBg, border: `1px solid ${errors[qid] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                      >
-                        <option value="" style={optionStyle}>Select...</option>
-                        {opts?.map((opt) => (
-                          <option key={opt} value={opt} style={optionStyle}>{opt}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        type={htmlInputType(fieldType)}
-                        value={(currentAnswer as string) ?? ""}
-                        onChange={(e) => setAnswer(qid, e.target.value)}
-                        placeholder={fieldLabel}
-                        className={inputCls}
-                        style={{ background: clr.inputBg, border: `1px solid ${errors[qid] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                      />
-                    )}
-                    {errors[qid] && <p className="text-[11px] text-rose-400">{errors[qid]}</p>}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      );
+        );
+      }
     } else if (block.type === "formField") {
-      if (!block.questionId) return null;
-      const cfg = formFields.find((f) => (f.questionId ?? f.id) === block.questionId);
-      // The question was hidden or deleted after this block was laid out. The
-      // backend already excludes it from the questions it serves, so a missing
-      // config IS the signal to drop the field: rendering on regardless is what
-      // put hidden questions back in front of guests, and stripped select/radio
-      // blocks of their options (they live on the question, not the block).
-      //
-      // The block itself is deliberately left in the design: unhiding the question
-      // brings the field straight back with no re-editing.
-      if (!cfg) return null;
-
-      const rawOpts = cfg.options ?? undefined;
-      const opts = Array.isArray(rawOpts)
-        ? rawOpts
-        : typeof rawOpts === "string"
-        ? rawOpts.split(",").map((s) => s.trim())
-        : undefined;
-      const fieldType = cfg.typeKey ?? "text";
-      const fieldLabel = block.label || cfg.label || cfg.text || "Custom field";
-      const fieldRequired = block.required ?? cfg.isRequired ?? false;
-
-      const isCheckboxGroup = fieldType === "checkbox" && !!opts && opts.length > 0;
-      const isRadioGroup = fieldType === "radio" && !!opts && opts.length > 0;
-      const isSelect = fieldType === "select";
-      const currentAnswer = answers[block.questionId];
-      const checkedValues: string[] = Array.isArray(currentAnswer)
-        ? currentAnswer
-        : currentAnswer
-        ? [currentAnswer as string]
-        : [];
-
-      inner = (
-        <div className="px-8 py-5">
-          <label className="block text-[11px] font-bold uppercase tracking-wider mb-2" style={{ color: clr.muted }}>
-            {fieldLabel}{fieldRequired && <span className="ml-1 text-rose-400">*</span>}
-          </label>
-          {isCheckboxGroup ? (
-            <div className="flex flex-wrap gap-x-4 gap-y-2">
-              {opts!.map((opt) => (
-                <label key={opt} className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={checkedValues.includes(opt)}
-                    onChange={() => toggleCheckboxAnswer(block.questionId!, opt)}
-                    className="h-4 w-4 rounded"
-                    style={{ accentColor }}
-                  />
-                  <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                </label>
-              ))}
-              {errors[block.questionId] && (
-                <p className="w-full text-[11px] text-rose-400">{errors[block.questionId]}</p>
-              )}
-            </div>
-          ) : isRadioGroup ? (
-            <div className="flex flex-wrap gap-x-4 gap-y-2">
-              {opts!.map((opt) => (
-                <label key={opt} className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="radio"
-                    name={block.questionId}
-                    checked={currentAnswer === opt}
-                    onChange={() => setAnswer(block.questionId!, opt)}
-                    className="h-4 w-4"
-                    style={{ accentColor }}
-                  />
-                  <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                </label>
-              ))}
-              {errors[block.questionId] && (
-                <p className="w-full text-[11px] text-rose-400">{errors[block.questionId]}</p>
-              )}
-            </div>
-          ) : isSelect ? (
-            <div>
-              <select
-                value={(currentAnswer as string) ?? ""}
-                onChange={(e) => setAnswer(block.questionId!, e.target.value)}
-                className={inputCls}
-                style={{ background: clr.inputBg, border: `1px solid ${errors[block.questionId!] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-              >
-                <option value="" style={optionStyle}>{block.placeholder || "Select..."}</option>
-                {opts?.map((opt) => (
-                  <option key={opt} value={opt} style={optionStyle}>{opt}</option>
-                ))}
-              </select>
-              {errors[block.questionId] && <p className="text-[11px] mt-1 text-rose-400">{errors[block.questionId]}</p>}
-            </div>
-          ) : (
-            <div>
-              <input
-                type={htmlInputType(fieldType)}
-                value={(currentAnswer as string) ?? ""}
-                onChange={(e) => setAnswer(block.questionId!, e.target.value)}
-                placeholder={block.placeholder || "Guest response here..."}
-                className={inputCls}
-                style={{ background: clr.inputBg, border: `1px solid ${errors[block.questionId!] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-              />
-              {block.hint && <p className="text-[10px] mt-1.5" style={{ color: clr.faint }}>{block.hint}</p>}
-              {errors[block.questionId] && <p className="text-[11px] mt-1 text-rose-400">{errors[block.questionId]}</p>}
-            </div>
-          )}
-        </div>
-      );
+      // A legacy standalone question keeps its designed position, but only
+      // while it applies: attending, active, and not a repeat of an earlier block.
+      if (submitted || intent !== "attending") return null;
+      const q = standaloneByBlock.get(block.id);
+      if (!q) return null;
+      inner = <div className="px-8 py-5">{renderQuestion(q, clr, "block")}</div>;
     } else if (block.type === "cta") {
       // This block submits the form when it has no external link (see submitCtaId).
       const isSubmitCta = block.id === submitCtaId;
+      if (isSubmitCta && submitted) return null;
       const alignCls =
         block.align === "center" ? "justify-center" : block.align === "right" ? "justify-end" : "justify-start";
       inner = (
         <div className="px-8 py-8 space-y-4">
           {/* The captcha belongs directly above whichever button submits */}
           {isSubmitCta && captchaSection}
+          {isSubmitCta && submitFeedback}
           <div className={`flex ${alignCls}`}>
             {block.href && block.href !== "#" ? (
               <a
@@ -1024,6 +1028,7 @@ export default function RsvpFormRenderer({
               <button
                 type={isSubmitCta ? "submit" : "button"}
                 disabled={isSubmitCta && submitDisabled}
+                aria-busy={isSubmitCta && isSubmitting ? true : undefined}
                 className="flex items-center justify-center gap-2 rounded-full px-10 py-3.5 text-sm font-semibold transition-shadow hover:opacity-90 disabled:opacity-60"
                 style={{
                   background: block.ctaColor ?? accentColor,
@@ -1033,7 +1038,7 @@ export default function RsvpFormRenderer({
               >
                 {isSubmitCta && isSubmitting && <Spinner />}
                 {isSubmitCta && isSubmitting
-                  ? "Submitting..."
+                  ? "Sending..."
                   : block.label || design.submitButtonLabel || "Submit RSVP"}
               </button>
             )}
@@ -1148,6 +1153,18 @@ export default function RsvpFormRenderer({
   };
 
   // ── Layout ────────────────────────────────────────────────────────────
+  // Simulated outcome (preview only): the same screen guests get, labelled.
+  if (previewResult) {
+    return (
+      <RsvpSuccessScreen
+        preview
+        snapshot={previewResult}
+        design={design}
+        onBack={() => setPreviewResult(null)}
+      />
+    );
+  }
+
   return (
     // Backdrop: full screen, shows on desktop around the phone frame
     <div
@@ -1170,6 +1187,15 @@ export default function RsvpFormRenderer({
           minHeight: "100vh",
         }}
       >
+      {isPreview && (
+        <div
+          role="status"
+          data-testid="rsvp-preview-banner"
+          className="relative z-30 bg-amber-400 px-4 py-2 text-center text-xs font-semibold text-slate-900"
+        >
+          Preview only · No reply will be sent
+        </div>
+      )}
       {/* Global background */}
       <div className="absolute inset-0 pointer-events-none" aria-hidden>
         {globalBackgroundType === "color" && (
@@ -1220,7 +1246,7 @@ export default function RsvpFormRenderer({
       )}
 
       {/* Form */}
-      <form onSubmit={handleSubmit} noValidate>
+      <form ref={formRef} onSubmit={handleSubmit} noValidate>
         <div
           className={`relative mx-auto flex flex-col ${
             isFlush ? "" : "max-w-3xl gap-6 px-4 py-12"
@@ -1234,117 +1260,18 @@ export default function RsvpFormRenderer({
           {/* ── All blocks rendered inline in designed order ── */}
           {blocks.map((block) => renderBlock(block))}
 
-          {/* Disabled 7 Aug 2026: superseded by askedQuestions rendering inline
-              inside the guestDetails block above, so every active question now
-              shows in one place instead of a separate tacked-on section. */}
-          {LEGACY_CUSTOM_QUESTIONS_ENABLED && (
-            <section className={isFlush ? "" : "rounded-3xl border border-white/10 bg-white/5 p-6 shadow-xl ring-1 ring-white/5 backdrop-blur-sm"}>
-              <div className={`${isFlush ? "px-8 py-6" : ""} space-y-4`}>
-                {askedQuestions.map((fc) => {
-                  const id = fc.questionId ?? fc.id ?? "";
-                  const fieldType = fc.typeKey ?? "text";
-                  const fieldLabel = fc.label || fc.text || "Question";
-                  const rawOpts = fc.options;
-                  const opts = Array.isArray(rawOpts)
-                    ? rawOpts
-                    : typeof rawOpts === "string"
-                    ? rawOpts.split(",").map((s) => s.trim())
-                    : undefined;
-                  const isCheckboxGroup = fieldType === "checkbox" && !!opts && opts.length > 0;
-                  const isRadioGroup = fieldType === "radio" && !!opts && opts.length > 0;
-                  const isSelect = fieldType === "select";
-                  const currentAnswer = answers[id];
-                  const checkedValues: string[] = Array.isArray(currentAnswer)
-                    ? currentAnswer
-                    : currentAnswer
-                    ? [currentAnswer as string]
-                    : [];
-                  const clr = getColorScheme(globalIsLight);
-
-                  return (
-                    <div key={id} className="w-full">
-                      <label className="block text-[11px] font-bold uppercase tracking-wider mb-2" style={{ color: clr.muted }}>
-                        {fieldLabel}
-                        {fc.isRequired && <span className="ml-1 text-rose-400">*</span>}
-                      </label>
-                      {isCheckboxGroup ? (
-                        <div className="flex flex-wrap gap-x-4 gap-y-2">
-                          {opts!.map((opt) => (
-                            <label key={opt} className="flex cursor-pointer items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={checkedValues.includes(opt)}
-                                onChange={() => toggleCheckboxAnswer(id, opt)}
-                                className="h-4 w-4 rounded"
-                                style={{ accentColor }}
-                              />
-                              <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                            </label>
-                          ))}
-                          {errors[id] && <p className="w-full text-[11px] text-rose-400">{errors[id]}</p>}
-                        </div>
-                      ) : isRadioGroup ? (
-                        <div className="flex flex-wrap gap-x-4 gap-y-2">
-                          {opts!.map((opt) => (
-                            <label key={opt} className="flex cursor-pointer items-center gap-2">
-                              <input
-                                type="radio"
-                                name={id}
-                                checked={currentAnswer === opt}
-                                onChange={() => setAnswer(id, opt)}
-                                className="h-4 w-4"
-                                style={{ accentColor }}
-                              />
-                              <span className="text-[13px]" style={{ color: clr.body }}>{opt}</span>
-                            </label>
-                          ))}
-                          {errors[id] && <p className="w-full text-[11px] text-rose-400">{errors[id]}</p>}
-                        </div>
-                      ) : isSelect && opts?.length ? (
-                        <div>
-                          <select
-                            value={(currentAnswer as string) ?? ""}
-                            onChange={(e) => setAnswer(id, e.target.value)}
-                            className={inputCls}
-                            style={{ background: clr.inputBg, border: `1px solid ${errors[id] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                          >
-                            <option value="" style={optionStyle}>Select...</option>
-                            {opts.map((opt) => (
-                              <option key={opt} value={opt} style={optionStyle}>{opt}</option>
-                            ))}
-                          </select>
-                          {errors[id] && <p className="text-[11px] mt-1 text-rose-400">{errors[id]}</p>}
-                        </div>
-                      ) : (
-                        <div>
-                          <input
-                            type={htmlInputType(fieldType)}
-                            value={(currentAnswer as string) ?? ""}
-                            onChange={(e) => setAnswer(id, e.target.value)}
-                            placeholder={fieldLabel}
-                            className={inputCls}
-                            style={{ background: clr.inputBg, border: `1px solid ${errors[id] ? "#f43f5e" : clr.inputBdr}`, color: clr.heading }}
-                          />
-                          {errors[id] && <p className="text-[11px] mt-1 text-rose-400">{errors[id]}</p>}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
           {/* ── CAPTCHA + submit: only when the design has no submit cta block
                  of its own, otherwise both render inline at that block ── */}
-          {!submitCtaId && (
+          {!submitCtaId && !submitted && (
             <>
               {captchaSection}
+              {submitFeedback && <div className="px-8">{submitFeedback}</div>}
 
               <div className={`flex justify-center ${isFlush ? "py-8" : "pb-8"}`}>
                 <button
                   type="submit"
                   disabled={submitDisabled}
+                  aria-busy={isSubmitting ? true : undefined}
                   className="flex min-w-[220px] items-center justify-center gap-2 rounded-full px-8 py-4 text-base font-semibold shadow-xl transition hover:opacity-90 disabled:opacity-60"
                   style={{
                     background: design.submitButtonColor ?? accentColor,
@@ -1353,7 +1280,7 @@ export default function RsvpFormRenderer({
                   }}
                 >
                   {isSubmitting && <Spinner />}
-                  {isSubmitting ? "Submitting..." : (design.submitButtonLabel || "Submit RSVP")}
+                  {isSubmitting ? "Sending..." : (design.submitButtonLabel || "Submit RSVP")}
                 </button>
               </div>
             </>

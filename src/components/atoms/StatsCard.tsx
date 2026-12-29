@@ -7,6 +7,8 @@ export interface StatsCardProps {
   variant?: "primary" | "secondary" | "accent" | "success" | "warning";
   icon?: React.ReactNode;
   size?: "sm" | "md";
+  /** Small line under the value, for the unit or context. `size="sm"` only. */
+  hint?: string;
 }
 
 export const StatsCard: React.FC<StatsCardProps> = ({
@@ -15,6 +17,7 @@ export const StatsCard: React.FC<StatsCardProps> = ({
   variant = "primary",
   icon,
   size = "md",
+  hint,
 }) => {
   const colorClasses = {
     primary: "text-primary bg-primary/5 border-primary/20",
@@ -52,6 +55,7 @@ export const StatsCard: React.FC<StatsCardProps> = ({
         <p className={`${valueSize} ${valueColorClasses[variant]} leading-none`}>
           {value}
         </p>
+        {hint && <p className="mt-1.5 text-[11.5px] leading-tight text-gray-600">{hint}</p>}
       </div>
     );
   }

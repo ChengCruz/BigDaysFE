@@ -15,6 +15,7 @@ export {
   clearDemoArtifacts,
 } from "./demoMode";
 
+export { DEMO_EVENT_DATE } from "./demoSeed";
 export { installDemoAdapter } from "./demoAdapter";
 export { DemoBanner } from "./DemoBanner";
 export { DemoGate } from "./DemoGate";

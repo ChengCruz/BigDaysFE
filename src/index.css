@@ -117,6 +117,16 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 4b. Couple Home hero: the user-supplied silk artwork, one per palette. It
+   follows Rose/Slate only; an invitation keeps its own design. */
+:root       { --workspace-hero-art: url("/backgrounds/bg-02b-blush-ribbons.webp"); }
+:root.slate { --workspace-hero-art: url("/backgrounds/bg-02c-dustyblue-ribbons.webp"); }
+.workspace-hero {
+  background:
+    linear-gradient(100deg, var(--color-accent) 5%, rgb(255 255 255 / 0.35) 100%),
+    var(--workspace-hero-art) center 62% / cover;
+}
+
 /* 5. Floor plan animations */
 @keyframes slide-up {
   from { opacity: 0; transform: translateY(16px); }

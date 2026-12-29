@@ -81,7 +81,7 @@ export const RELEASES: Release[] = [
       {
         text: "Don't like it? One click back",
         detail:
-          "Bottom of the left menu, look for \"Switch to simple view\" or \"Switch to advanced view\". On your phone it's under your initials, top right. Whichever you pick sticks on this device.",
+          "Pick Couple or Planner at the top of any page. Whichever you pick sticks on this device.",
         icon: "home",
       },
     ],

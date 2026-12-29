@@ -60,7 +60,7 @@ export const TOURS: TourDefinition[] = [
         target: '[data-tour="dashboard-stats"]',
         title: "Key stats at a glance",
         content:
-          "RSVP responses, budget usage and seating progress. Use the link at the bottom of each card to jump into that area.",
+          "People attending, seats, budget, payments and arrivals. Click any card to jump into that area.",
       },
       {
         ...commonStepProps,
@@ -147,8 +147,8 @@ export const TOURS: TourDefinition[] = [
     ],
   },
   {
-    routePath: "/app/rsvps/designer-v3",
-    pathPattern: /^\/app\/rsvps\/designer-v3\/?$/,
+    routePath: "/app/rsvps/designer",
+    pathPattern: /^\/app\/rsvps\/designer(-v[34])?\/?$/,
     openInNewTab: true,
     title: "RSVP Designer",
     description:

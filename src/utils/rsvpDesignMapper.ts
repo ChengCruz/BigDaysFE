@@ -341,10 +341,12 @@ export function mapToBackendPayload(
   _shareToken?: string | null,
   _publicLink?: string | null,
   isPublished: boolean = false,
-  isDraft: boolean = true
+  isDraft: boolean = true,
+  designerVersion?: number
 ): ApiRsvpDesignPayload {
   return {
     eventId,
+    ...(designerVersion !== undefined ? { designerVersion } : {}),
     design: {
       theme: {
         accentColor: frontendDesign.accentColor,
@@ -463,6 +465,17 @@ export function mapToFrontendDesign(
     blockMarginY: design.theme.blockMarginY ?? (blockMarginYFromLayout || undefined),
     eventGuid,           // Preserved so the guest page can fetch form fields
     version,             // Store backend-managed version for publish endpoint
+    // Only a real number is carried; anything else reads as "no value" (= v3).
+    ...(typeof (backendPayload as { designerVersion?: unknown }).designerVersion === "number"
+      ? { designerVersion: (backendPayload as { designerVersion: number }).designerVersion }
+      : {}),
+    // Kept only when the API sent it: a number (live version) or null (never published).
+    // Absent means an older API, which the designer treats as "unknown".
+    ...("publishedVersion" in (backendPayload as object) &&
+    (typeof (backendPayload as { publishedVersion?: unknown }).publishedVersion === "number" ||
+      (backendPayload as { publishedVersion?: unknown }).publishedVersion === null)
+      ? { publishedVersion: (backendPayload as unknown as { publishedVersion: number | null }).publishedVersion }
+      : {}),
     isPublished,         // Surface server publish state for UI badge
     shareToken: shareToken ?? null,
     publicLink: null,    // Public link is generated client-side
@@ -476,12 +489,21 @@ export function mapToFrontendDesign(
 }
 
 /**
+ * The one rule for "can guests be shown this design": it has at least one block.
+ * The public pages answer an empty design with "not found", so the designer must
+ * never save or publish one, and its preview must show the same outcome.
+ */
+export function designHasBlocks(blocks: unknown): boolean {
+  return Array.isArray(blocks) && blocks.length > 0;
+}
+
+/**
  * Validate if a design payload is complete
  */
 export function validateDesignPayload(
   design: Partial<RsvpDesign>
 ): boolean {
-  if (!design.blocks || design.blocks.length === 0) {
+  if (!designHasBlocks(design.blocks)) {
     return false;
   }
 

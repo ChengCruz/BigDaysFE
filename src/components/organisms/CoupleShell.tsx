@@ -3,10 +3,11 @@
 // The couple-facing chrome: five destinations, a bottom tab bar on mobile and a
 // collapsible left rail on desktop.
 //
-// Secondary destinations (your account, get help) and the switch back to
-// planner view live in the rail footer (the same place planner mode puts them),
-// with a mirror in the avatar menu because mobile has no rail. Day-of helpers
-// are NOT here; they belong to the Big Day tab (see CoupleBigDayPage).
+// The top bar is WorkspaceHeader, shared with the planner shell: that is where
+// the Couple/Planner switch lives. Secondary destinations (your account, get
+// help) sit in the rail footer, with a mirror in the avatar menu because mobile
+// has no rail. Day-of helpers are NOT here; they belong to the Big Day tab (see
+// CoupleBigDayPage).
 //
 // Renders the same <Outlet /> content as PlannerShell; only the chrome differs.
 
@@ -14,23 +15,23 @@ import React from "react";
 import type { ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import pkg from "../../../package.json";
-import { Palette } from "@phosphor-icons/react";
 import {
+  ChatAlt2Icon,
   ChevronLeftIcon,
   ChevronRightIcon,
   QuestionMarkCircleIcon,
+  PencilIcon,
   SparklesIcon,
-  SwitchHorizontalIcon,
   UserCircleIcon,
 } from "@heroicons/react/solid";
 import { BrandLogo } from "../atoms/BrandLogo";
 import { Dropdown, DropdownItem } from "../atoms/Dropdown";
-import { EventSwitcher } from "../molecules/EventSwitcher";
 import { COUPLE_SECTIONS, sectionForPath } from "./coupleSections";
+import { WorkspaceHeader } from "./WorkspaceHeader";
 import { useAuth } from "../../api/hooks/useAuth";
 import { useTheme } from "../../context/ThemeContext";
-import { useUiMode } from "../../context/UiModeContext";
 import { hasUnseenRelease } from "../../utils/whatsNew";
+import { useFeedbackStatus } from "../../api/hooks/useFeedbackApi";
 import { DemoBanner, isDemoActive } from "../../demo";
 
 function initialsFor(email?: string): string {
@@ -59,16 +60,38 @@ const SECONDARY = [
   { to: "/app/users", label: "Your account", Icon: UserCircleIcon },
 ];
 
+/**
+ * Post-event feedback. Joins SECONDARY right after "Get help", and only while the
+ * server says there is a form to fill in or saved answers to read back.
+ */
+const FEEDBACK = { to: "/app/feedback", label: "Feedback", Icon: ChatAlt2Icon };
+
+/** The small unread marker shared by the rail and the mobile account menu. */
+function NewDot({ label }: { label: string }) {
+  return (
+    <span
+      role="img"
+      className="inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full bg-primary"
+      aria-label={label}
+    />
+  );
+}
+
 export function CoupleShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const { palette, toggle: togglePalette } = useTheme();
-  const { setMode } = useUiMode();
 
   // Re-read on every navigation (this component re-renders on location change),
   // which is when visiting the page should clear the dot.
   const hasUnseenNews = hasUnseenRelease();
+
+  // Hidden while the status loads, on any error and in demo mode.
+  const feedback = useFeedbackStatus();
+  const secondary = feedback.available
+    ? SECONDARY.flatMap((item) => (item.to === "/app/contact" ? [item, FEEDBACK] : [item]))
+    : SECONDARY;
 
   const [collapsed, setCollapsed] = React.useState(false);
   const active = sectionForPath(pathname);
@@ -80,8 +103,7 @@ export function CoupleShell({ children }: { children: ReactNode }) {
    * "What's new" has no "since you were last here", "Get help" and "Your
    * account" hit /Contact and /User, which the demo adapter deliberately passes
    * through to the real backend, and "Sign out" ends a session that was never
-   * started. "Switch to advanced view" is the worst of them — it drops a
-   * first-time visitor into the fourteen-item planner sidebar, which is the
+   * started. ViewSwitch hides itself for the same reason: planner view is the
    * first impression docs/COUPLE_MODE.md exists to avoid.
    */
   const demo = isDemoActive();
@@ -114,7 +136,21 @@ export function CoupleShell({ children }: { children: ReactNode }) {
           </button>
         </div>
 
-        <nav className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-4">
+        <nav className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-4" aria-label="Sections">
+          {/* Always a new tab: the designer is a full-screen editor of its own. */}
+          {!demo && (
+            <a
+              href="/app/rsvps/designer"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Design invite"
+              className="mb-3 flex min-h-11 items-center justify-center gap-2 rounded-xl bg-button px-3 py-2.5 text-[13px] font-semibold text-white outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-button/50 focus-visible:ring-offset-2"
+            >
+              <PencilIcon className="h-4 w-4 flex-shrink-0" />
+              <span className={collapsed ? "sr-only" : undefined}>Design invite</span>
+              <span className="sr-only">(opens in a new tab)</span>
+            </a>
+          )}
           {COUPLE_SECTIONS.map(({ key, label, to, Icon, tone }) => {
             const isActive = active?.key === key;
             return (
@@ -142,9 +178,9 @@ export function CoupleShell({ children }: { children: ReactNode }) {
           })}
         </nav>
 
-        {/* ─── Rail footer: secondary links + mode switch ─────────────── */}
+        {/* ─── Rail footer: secondary links ───────────────────────────── */}
         <div className="border-t border-primary/10 p-3">
-          {(demo ? [] : SECONDARY).map(({ to, label, Icon }) => (
+          {(demo ? [] : secondary).map(({ to, label, Icon }) => (
             <NavLink
               key={to}
               to={to}
@@ -169,22 +205,9 @@ export function CoupleShell({ children }: { children: ReactNode }) {
                   aria-label="New updates"
                 />
               )}
+              {to === FEEDBACK.to && feedback.pending && <NewDot label="New" />}
             </NavLink>
           ))}
-
-          {!demo && (
-            <button
-              onClick={() => setMode("planner")}
-              title="Switch to advanced view"
-              className={`mt-1 flex w-full items-center gap-3 rounded-lg py-2.5 text-sm text-text/60
-                          transition-colors hover:bg-primary/5 hover:text-text ${
-                            collapsed ? "justify-center px-2" : "px-3"
-                          }`}
-            >
-              <SwitchHorizontalIcon className="h-5 w-5 flex-shrink-0 text-primary" />
-              {!collapsed && <span>Switch to advanced view</span>}
-            </button>
-          )}
 
           {!collapsed && (
             <p className="select-none pt-1.5 text-center text-[10px] tabular-nums text-text/25">
@@ -196,33 +219,11 @@ export function CoupleShell({ children }: { children: ReactNode }) {
 
       {/* ─── Main column ──────────────────────────────────────────────── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header
-          className="sticky top-0 z-40 flex items-center gap-3 border-b border-primary/10
-                     bg-background/85 px-4 py-2.5 backdrop-blur-md md:px-6"
-        >
-          <div className="min-w-0" data-tour="event-switcher">
-            <EventSwitcher />
-          </div>
-
-          <div className="flex-1" />
-
-          {/* Palette toggle and account menu are both account-shaped chrome, so
-              both are hidden in the demo. With Colours gone the menu has no items
-              left at all, hence dropping the avatar trigger too rather than
-              letting it open empty. */}
-          {!demo && (
-            <>
-              <button
-                onClick={togglePalette}
-                aria-label={`Switch to ${palette === "rose" ? "Slate" : "Rose"} colours`}
-                title={`Switch to ${palette === "rose" ? "Slate" : "Rose"}`}
-                className="hidden flex-shrink-0 rounded-lg p-2 text-text/50 transition
-                           hover:bg-primary/5 hover:text-text md:block"
-              >
-                <Palette className="h-5 w-5" weight={palette === "slate" ? "fill" : "regular"} />
-              </button>
-
-              {/* Mirrors the rail footer, because mobile has no rail. */}
+        {/* With Colours gone the account menu has no items left in the demo, so
+            the avatar trigger goes too rather than opening empty. */}
+        <WorkspaceHeader
+          trailing={
+            !demo && (
               <Dropdown
                 trigger={
                   <span
@@ -238,6 +239,14 @@ export function CoupleShell({ children }: { children: ReactNode }) {
                 <DropdownItem onClick={() => navigate("/app/contact")} className="md:hidden">
                   Get help
                 </DropdownItem>
+                {feedback.available && (
+                  <DropdownItem onClick={() => navigate(FEEDBACK.to)} className="md:hidden">
+                    <span className="inline-flex items-center gap-2">
+                      Feedback
+                      {feedback.pending && <NewDot label="New" />}
+                    </span>
+                  </DropdownItem>
+                )}
                 <DropdownItem onClick={() => navigate("/app/users")}>Your account</DropdownItem>
                 {/* Mobile has no rail, so this is the only way to the release notes there. */}
                 <DropdownItem onClick={() => navigate("/app/whats-new")} className="md:hidden">
@@ -246,16 +255,13 @@ export function CoupleShell({ children }: { children: ReactNode }) {
                 <DropdownItem onClick={togglePalette}>
                   Colours: {palette === "rose" ? "Rose" : "Slate"}
                 </DropdownItem>
-                <DropdownItem onClick={() => setMode("planner")} className="md:hidden">
-                  Switch to advanced view
-                </DropdownItem>
                 <DropdownItem onClick={logout} className="text-secondary">
                   Sign out
                 </DropdownItem>
               </Dropdown>
-            </>
-          )}
-        </header>
+            )
+          }
+        />
 
         {/* Outside <main>, which is the scroll container. As a sticky child
             of it the bar floated over the page and left headings half-

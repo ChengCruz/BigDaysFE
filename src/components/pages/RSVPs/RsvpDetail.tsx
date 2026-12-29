@@ -10,7 +10,7 @@ export default function RsvpDetail() {
   const { data: r, isLoading, isError } = useRsvpApi(eventId!, id!);
 
   if (isLoading) return <PageLoader />;
-  if (isError) return <p>Couldn’t load RSVP.</p>;
+  if (isError || !r) return <p>Couldn’t load RSVP.</p>;
 
   return (
     <div className="space-y-4">
@@ -24,7 +24,7 @@ export default function RsvpDetail() {
         </button>
       </header>
       <p>
-        Status: <strong>{r.status}</strong>
+        Status: <strong>{(r as { status?: string }).status}</strong>
       </p>
       <Link to="/app/rsvps" className="text-sm text-gray-500 hover:underline">
         ← Back to list

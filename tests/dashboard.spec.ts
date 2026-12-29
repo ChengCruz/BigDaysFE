@@ -21,33 +21,26 @@ test.describe('Dashboard: rendering', () => {
     await expect(page.locator('text=Recent Activity')).toBeVisible();
   });
 
-  test('shows RSVP stats card', async ({ page }) => {
-    await expect(page.locator('text=RSVP Status')).toBeVisible();
+  test('shows the attending stats card', async ({ page }) => {
+    await expect(page.getByText('Attending (pax)', { exact: true })).toBeVisible();
   });
 
   test('shows Budget stats card', async ({ page }) => {
-    await expect(page.getByText('Budget', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Budget spent', { exact: true })).toBeVisible();
   });
 
-  test('shows Seating Progress card', async ({ page }) => {
-    await expect(page.locator('text=Seating Progress')).toBeVisible();
+  test('shows the seats card and the table capacity panel', async ({ page }) => {
+    await expect(page.getByText('Seats assigned (pax)', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Table capacity' })).toBeVisible();
   });
 
   // ── API value verification ──────────────────────────────────────────────────
 
-  test('RSVP total count matches API response', async ({ page }) => {
-    // MOCK_DASHBOARD.rsvpStats.totalRsvpsReceived = 45
-    await expect(page.locator(`text=${MOCK_DASHBOARD.rsvpStats.totalRsvpsReceived}`).first()).toBeVisible();
-  });
-
-  test('RSVP coming count matches API response', async ({ page }) => {
-    // MOCK_DASHBOARD.rsvpStats.comingCount = 40
-    await expect(page.locator(`text=${MOCK_DASHBOARD.rsvpStats.comingCount}`).first()).toBeVisible();
-  });
-
-  test('RSVP not-coming count matches API response', async ({ page }) => {
-    // MOCK_DASHBOARD.rsvpStats.notComingCount = 5
-    await expect(page.locator(`text=${MOCK_DASHBOARD.rsvpStats.notComingCount}`).first()).toBeVisible();
+  test('attending is a pax sum, with replies and declines as row counts', async ({ page }) => {
+    const card = page.locator('main a').filter({ hasText: 'Attending (pax)' });
+    const { totalGuestsConfirmed, totalRsvpsReceived, notComingCount } = MOCK_DASHBOARD.rsvpStats;
+    await expect(card).toContainText(String(totalGuestsConfirmed));
+    await expect(card).toContainText(`${totalRsvpsReceived} replies · ${notComingCount} declined`);
   });
 
   test('total budget value matches API response', async ({ page }) => {
@@ -58,11 +51,6 @@ test.describe('Dashboard: rendering', () => {
   test('spent amount matches API response', async ({ page }) => {
     // MOCK_DASHBOARD.budgetStats.spentAmount = 12500 → displayed as "12,500"
     await expect(page.locator('text=/12[,.]?500/').first()).toBeVisible();
-  });
-
-  test('total tables count matches API response', async ({ page }) => {
-    // MOCK_DASHBOARD.tableStats.totalTables = 10
-    await expect(page.locator(`text=${MOCK_DASHBOARD.tableStats.totalTables}`).first()).toBeVisible();
   });
 
   test('recent activity entry matches API response', async ({ page }) => {
@@ -80,34 +68,9 @@ test.describe('Dashboard: rendering', () => {
     await expect(page.locator(`text=${MOCK_DASHBOARD.eventStats.eventLocation}`).first()).toBeVisible();
   });
 
-  test('RSVP card shows "/ 50 responded" from API totalGuestsConfirmed', async ({ page }) => {
-    // MOCK_DASHBOARD.rsvpStats.totalGuestsConfirmed = 50
-    await expect(page.locator(`text=/ ${MOCK_DASHBOARD.rsvpStats.totalGuestsConfirmed} responded`).first()).toBeVisible();
-  });
-
-  test('RSVP card shows coming count with "guests" label', async ({ page }) => {
-    // MOCK_DASHBOARD.rsvpStats.comingCount = 40 → "40 guests"
-    await expect(page.locator(`text=${MOCK_DASHBOARD.rsvpStats.comingCount} guests`).first()).toBeVisible();
-  });
-
-  test('RSVP card shows not-coming count with "guests" label', async ({ page }) => {
-    // MOCK_DASHBOARD.rsvpStats.notComingCount = 5 → "5 guests"
-    await expect(page.locator(`text=${MOCK_DASHBOARD.rsvpStats.notComingCount} guests`).first()).toBeVisible();
-  });
-
   test('Budget card shows spent percentage badge from API', async ({ page }) => {
     // MOCK_DASHBOARD.budgetStats.spentPercentage = 25 → "25%"
     await expect(page.locator(`text=${MOCK_DASHBOARD.budgetStats.spentPercentage}%`).first()).toBeVisible();
-  });
-
-  test('Seating card shows "guests seated" ratio from API', async ({ page }) => {
-    // assignedGuests=35, totalSeats=80 → "35 / 80"
-    await expect(page.locator(`text=${MOCK_DASHBOARD.tableStats.assignedGuests} / ${MOCK_DASHBOARD.tableStats.totalSeats}`).first()).toBeVisible();
-  });
-
-  test('Seating card shows "tables arranged" ratio from API', async ({ page }) => {
-    // arrangedTables=8, totalTables=10 → "8 / 10"
-    await expect(page.locator(`text=${MOCK_DASHBOARD.tableStats.arrangedTables} / ${MOCK_DASHBOARD.tableStats.totalTables}`).first()).toBeVisible();
   });
 
   test('recent activity details sub-text matches API response', async ({ page }) => {
@@ -120,17 +83,14 @@ test.describe('Dashboard: rendering', () => {
     await expect(page.locator(`text=${MOCK_DASHBOARD.recentActivity[0].icon}`).first()).toBeVisible();
   });
 
-  test('countdown shows "Days", "Hours", "Minutes" labels', async ({ page }) => {
-    // MOCK_DASHBOARD.eventStats.eventDate = '2027-12-01' (future) → countdown visible
-    await expect(page.getByText('Days', { exact: true })).toBeVisible();
-    await expect(page.getByText('Hours', { exact: true })).toBeVisible();
-    await expect(page.getByText('Minutes', { exact: true })).toBeVisible();
+  test('says how many days are left', async ({ page }) => {
+    // MOCK_DASHBOARD.eventStats.eventDate is in the future
+    await expect(page.getByText(/^\d+ days? to go$/).first()).toBeVisible();
   });
 
-  test('"Send Invites" quick action is disabled', async ({ page }) => {
-    const btn = page.locator('button:has-text("Send Invites")');
-    await expect(btn).toBeVisible();
-    await expect(btn).toBeDisabled();
+  test('"Send Invites" opens the guest list, where invites are sent', async ({ page }) => {
+    await page.getByRole('button', { name: 'Send Invites' }).click();
+    await expect(page).toHaveURL(/\/app\/guests/);
   });
 });
 
@@ -144,9 +104,10 @@ test.describe('Dashboard: quick actions navigation', () => {
     await expect(page).toHaveURL(/\/app\/rsvps/);
   });
 
-  test('"Design RSVP" navigates to /app/rsvps/designer', async ({ page }) => {
-    await page.locator('button:has-text("Design RSVP")').click();
-    await expect(page).toHaveURL(/\/app\/rsvps\/designer/);
+  test('"Design RSVP" opens the designer in a new tab', async ({ page }) => {
+    const link = page.locator('main').getByRole('link', { name: /Design RSVP/ });
+    await expect(link).toHaveAttribute('href', '/app/rsvps/designer');
+    await expect(link).toHaveAttribute('target', '_blank');
   });
 
   test('"Arrange Seats" navigates to /app/tables', async ({ page }) => {
@@ -165,18 +126,18 @@ test.describe('Dashboard: stat card navigation', () => {
     await gotoAuthenticated(page, '/app/dashboard');
   });
 
-  test('"View RSVPs" navigates to /app/rsvps', async ({ page }) => {
-    await page.locator('button:has-text("View RSVPs")').click();
+  test('the attending card navigates to /app/rsvps', async ({ page }) => {
+    await page.locator('main a').filter({ hasText: 'Attending (pax)' }).click();
     await expect(page).toHaveURL(/\/app\/rsvps/);
   });
 
-  test('"Manage Budget" navigates to /app/budget', async ({ page }) => {
-    await page.locator('button:has-text("Manage Budget")').click();
+  test('the budget card navigates to /app/budget', async ({ page }) => {
+    await page.locator('main a').filter({ hasText: 'Budget spent' }).click();
     await expect(page).toHaveURL(/\/app\/budget/);
   });
 
   test('"Manage Tables" navigates to /app/tables', async ({ page }) => {
-    await page.locator('button:has-text("Manage Tables")').click();
+    await page.getByRole('link', { name: /Manage Tables/ }).click();
     await expect(page).toHaveURL(/\/app\/tables/);
   });
 });

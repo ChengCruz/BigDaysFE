@@ -162,6 +162,12 @@ export interface RsvpDesign {
   blockMarginY?: number;
   eventGuid?: string;           // Needed by guest page to fetch form fields
   version?: number;             // Backend-managed version number, needed for publish
+  /** Which designer owns this event's design (3 = frozen v3, 4 = v4). Absent = 3. */
+  designerVersion?: number;
+  /** Organiser read only: the newest version guests can see. null = nothing has been
+   *  published (the guest link shows no invitation); absent = an older API that does
+   *  not report it, so the publish state is unknown. */
+  publishedVersion?: number | null;
   isPublished?: boolean;        // Server-owned published flag (surfaced for UI badge)
   shareToken?: string | null;
   publicLink?: string | null;
@@ -322,6 +328,8 @@ export interface ApiDesign {
 export interface ApiRsvpDesignPayload {
   eventId: string;
   design: ApiDesign;
+  /** Designer that wrote this design. Omitted by v3 so its requests are unchanged. */
+  designerVersion?: number;
   isPublished: boolean;
   isDraft: boolean;
 }
@@ -333,6 +341,8 @@ export interface ApiRsvpDesign {
   eventGuid: string;
   version: number;
   design: ApiDesign;
+  /** Designer that wrote this design (3 or 4). Absent on rows from before the column existed. */
+  designerVersion?: number;
   isPublished: boolean;
   isDraft: boolean;
   shareToken?: string | null;

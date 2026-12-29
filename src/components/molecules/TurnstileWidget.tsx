@@ -27,20 +27,21 @@ let scriptPromise: Promise<void> | null = null;
 function loadTurnstileScript(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
   if (scriptPromise) return scriptPromise;
+  // A failed load must not be cached: the guest's "try again" has to fetch the
+  // script anew, so the failed tag is removed and the promise forgotten.
+  const failed = (reject: (e: Error) => void) => {
+    document.getElementById(SCRIPT_ID)?.remove();
+    scriptPromise = null;
+    reject(new Error("turnstile load failed"));
+  };
   scriptPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.getElementById(SCRIPT_ID) as HTMLScriptElement | null;
-    if (existing) {
-      existing.addEventListener("load", () => resolve());
-      existing.addEventListener("error", () => reject(new Error("turnstile load failed")));
-      return;
-    }
     const s = document.createElement("script");
     s.id = SCRIPT_ID;
     s.src = SCRIPT_SRC;
     s.async = true;
     s.defer = true;
     s.onload = () => resolve();
-    s.onerror = () => reject(new Error("turnstile load failed"));
+    s.onerror = () => failed(reject);
     document.head.appendChild(s);
   });
   return scriptPromise;

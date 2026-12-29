@@ -86,9 +86,12 @@ function AppLayout() {
 import EventsPage from "../components/pages/Events/EventsPage";
 // import EventFormModal from "../components/molecules/EventFormModal";
 import EditEventModal from "../components/pages/Events/EditEventModal";
+import NewEventModal from "../components/pages/Events/NewEventModal";
 
 import RsvpsPage from "../components/pages/RSVPs/RsvpsPage";
 import RsvpDesignV3Page from "../components/pages/RSVPs/RsvpDesignV3Page";
+import RsvpDesignV4Page from "../components/pages/RSVPs/RsvpDesignV4Page";
+import { RsvpDesignDispatcher, DesignerVersionGuard } from "../components/pages/RSVPs/RsvpDesignRouting";
 import RsvpSharePreviewPage from "../components/pages/RSVPs/RsvpSharePreviewPage";
 // import RsvpDetail from "../components/pages/RSVPs/RsvpDetail";
 // import rsvp from "../components/pages/RSVPs/NewRsvpModal";
@@ -174,7 +177,6 @@ import CoupleHomePage from "../components/pages/Dashboard/CoupleHomePage";
 
 import RSVPPublicPage from "../components/pages/Public/RSVPPublic/RSVPPublicPage";
 import RsvpBySlugPage from "../components/pages/Public/RSVPPublic/RsvpBySlugPage";
-import { EventFormModal } from "../components/molecules/EventFormModal";
 import { NewRsvpModal } from "../components/pages/RSVPs/NewRsvpModal";
 import { EditRsvpModal } from "../components/pages/RSVPs/EditRsvpModal";
 import { TableFormModal } from "../components/molecules/TableFormModal";
@@ -198,6 +200,7 @@ import ChecklistPage from "../components/pages/Checklist/ChecklistPage";
 import TutorialPage from "../components/pages/Tutorial/TutorialPage";
 import WhatsNewPage from "../components/pages/WhatsNew/WhatsNewPage";
 import ContactSupportPage from "../components/pages/Contact/ContactSupportPage";
+import FeedbackPage from "../components/pages/Feedback/FeedbackPage";
 // …and other Public pages…
 
 export default function AppRoutes() {
@@ -250,10 +253,7 @@ export default function AppRoutes() {
         {/* EVENTS */}
         <Route path="events" element={<Outlet />}>
           <Route index element={<EventsPage />} />
-          <Route
-            path="new"
-            element={<EventFormModal isOpen onClose={() => navigate(-1)} />}
-          />
+          <Route path="new" element={<NewEventModal />} />
           <Route path=":id/edit" element={<EditEventModal />} />
           <Route path=":id/form-fields" element={<FormFieldsRoute />} />
         </Route>
@@ -264,7 +264,9 @@ export default function AppRoutes() {
         {/* RSVPs (no :eventId in the URL) */}
         <Route path="rsvps" element={<Outlet />}>
           <Route index element={<RsvpsPage />} />
-          <Route path="designer-v3" element={<RsvpDesignV3Page />} />
+          <Route path="designer" element={<RsvpDesignDispatcher />} />
+          <Route path="designer-v3" element={<DesignerVersionGuard expected={3}><RsvpDesignV3Page /></DesignerVersionGuard>} />
+          <Route path="designer-v4" element={<DesignerVersionGuard expected={4}><RsvpDesignV4Page /></DesignerVersionGuard>} />
           <Route path="new" element={<NewRsvpModal />} />
           <Route path=":id/edit" element={<EditRsvpModal />} />
         </Route>
@@ -325,6 +327,9 @@ export default function AppRoutes() {
 
         {/* CONTACT / SUPPORT */}
         <Route path="contact" element={<ContactSupportPage />} />
+
+        {/* POST-EVENT FEEDBACK: linked from the feedback request email; the API decides who may submit */}
+        <Route path="feedback" element={<FeedbackPage />} />
 
         {/* any other /app/* → back to dashboard */}
         <Route path="*" element={<Navigate to="/app/dashboard" replace />} />

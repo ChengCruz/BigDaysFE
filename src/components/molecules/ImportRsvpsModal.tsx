@@ -172,6 +172,11 @@ export const ImportRsvpsModal: React.FC<Props> = ({
             const parsed = Number(rawPax);
             if (!isNaN(parsed)) noOfPax = parsed;
           }
+          // A negative or fractional party size is not a reply the server accepts: skip the row.
+          if (!Number.isInteger(noOfPax) || noOfPax < 0) {
+            skipped++;
+            continue;
+          }
 
           // Build answers array from custom fields (BE expects { questionId, text }[])
           const answers: Array<{ questionId: string; text: string }> = [];

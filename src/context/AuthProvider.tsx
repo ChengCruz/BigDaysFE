@@ -77,7 +77,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Only attempt refresh if the session hint flag exists, to avoid a noisy
   // 401 in the console when the user has never logged in.
   useEffect(() => {
-    if (!sessionHint.exists()) {
+    // A guest's RSVP page is anonymous by design. If the same browser also holds
+    // a host's session hint, restoring it here would call the auth endpoints
+    // and could surface the host's state on the guest's page. A full reload of
+    // any other route restores the session as before.
+    const isGuestPage = /^\/rsvp(\/|$)/i.test(window.location.pathname);
+    if (isGuestPage || !sessionHint.exists()) {
       setLoading(false);
       return;
     }

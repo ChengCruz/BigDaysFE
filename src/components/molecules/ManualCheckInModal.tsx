@@ -3,7 +3,8 @@ import { Modal } from "./Modal";
 import { Button } from "../atoms/Button";
 import { useCheckInScanApi, useQrListApi, useUndoCheckInApi } from "../../api/hooks/useQrApi";
 import { useGuestsApi } from "../../api/hooks/useGuestsApi";
-import type { CheckInErrorCode, CheckInResult } from "../../types/qr";
+import type { CheckInResult } from "../../types/qr";
+import { CHECK_IN_ERROR_MESSAGES, mapCheckInError } from "../../utils/checkInErrors";
 import { FormError } from "./FormError";
 
 interface ManualCheckInModalProps {
@@ -13,30 +14,9 @@ interface ManualCheckInModalProps {
   eventId: string;
 }
 
-const errorMessages: Record<CheckInErrorCode | "UNKNOWN" | "NO_TOKEN", string> = {
-  ALREADY_CHECKED_IN: "Already checked in.",
-  TOKEN_REVOKED: "QR code has been revoked.",
-  WRONG_DAY: "QR not valid today.",
-  TOKEN_NOT_FOUND: "Unknown QR code.",
-  NO_TOKEN: "No QR code generated for this guest yet.",
-  UNKNOWN: "Unexpected error, try again.",
-};
-
-function mapError(err: unknown): CheckInErrorCode | "UNKNOWN" {
-  const e = err as { response?: { status?: number; data?: { errorCode?: string; message?: string } } };
-  const code = e?.response?.data?.errorCode;
-  if (code === "ALREADY_CHECKED_IN" || code === "TOKEN_REVOKED" || code === "WRONG_DAY" || code === "TOKEN_NOT_FOUND") {
-    return code;
-  }
-  const status = e?.response?.status;
-  const message = (e?.response?.data?.message ?? "").toLowerCase();
-  if (status === 404) return "TOKEN_NOT_FOUND";
-  if (status === 422) {
-    if (message.includes("revoke")) return "TOKEN_REVOKED";
-    return "ALREADY_CHECKED_IN";
-  }
-  return "UNKNOWN";
-}
+const NO_TOKEN = "No QR code generated for this guest yet.";
+// Same mapping and wording as the scan page (src/utils/checkInErrors.ts).
+const messageFor = (err: unknown) => `${CHECK_IN_ERROR_MESSAGES[mapCheckInError(err)]}.`;
 
 export const ManualCheckInModal: React.FC<ManualCheckInModalProps> = ({
   isOpen,
@@ -85,7 +65,7 @@ export const ManualCheckInModal: React.FC<ManualCheckInModalProps> = ({
     setError(null);
     const tokenRec = tokenByGuestId.get(guestId);
     if (!tokenRec) {
-      setError(errorMessages.NO_TOKEN);
+      setError(NO_TOKEN);
       return;
     }
     setSubmittingGuestId(guestId);
@@ -94,7 +74,7 @@ export const ManualCheckInModal: React.FC<ManualCheckInModalProps> = ({
       onSuccess?.(result);
       onClose();
     } catch (err) {
-      setError(errorMessages[mapError(err)]);
+      setError(messageFor(err));
     } finally {
       setSubmittingGuestId(null);
     }

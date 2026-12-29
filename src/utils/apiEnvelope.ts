@@ -19,3 +19,18 @@ export function envelopeError(res: unknown): string | null {
   if (!failed) return null;
   return env.message?.trim() || "That didn’t save. Please try again.";
 }
+
+/**
+ * Positive check: the body is a JSON object (not an array, string or empty
+ * body) that says `isSuccess: true` and carries no failing statusCode or
+ * errorCode. envelopeError() only recognises refusals; this recognises success,
+ * for the few writes where "no error seen" must not be read as "it worked".
+ */
+export function isSuccessEnvelope(res: unknown): res is { isSuccess: true; data?: unknown; message?: string } {
+  if (!res || typeof res !== "object" || Array.isArray(res)) return false;
+  const env = res as { isSuccess?: unknown; statusCode?: unknown; errorCode?: unknown };
+  if (env.isSuccess !== true) return false;
+  if (envelopeError(res) !== null) return false;
+  if (typeof env.errorCode === "string" && env.errorCode.trim() !== "") return false;
+  return true;
+}
