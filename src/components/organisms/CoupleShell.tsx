@@ -11,7 +11,6 @@
 //
 // Renders the same <Outlet /> content as PlannerShell; only the chrome differs.
 
-import React from "react";
 import type { ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import pkg from "../../../package.json";
@@ -28,6 +27,7 @@ import { BrandLogo } from "../atoms/BrandLogo";
 import { Dropdown, DropdownItem } from "../atoms/Dropdown";
 import { COUPLE_SECTIONS, sectionForPath } from "./coupleSections";
 import { WorkspaceHeader } from "./WorkspaceHeader";
+import { useRailCollapsed } from "./useRailCollapsed";
 import { useAuth } from "../../api/hooks/useAuth";
 import { useTheme } from "../../context/ThemeContext";
 import { hasUnseenRelease } from "../../utils/whatsNew";
@@ -93,7 +93,7 @@ export function CoupleShell({ children }: { children: ReactNode }) {
     ? SECONDARY.flatMap((item) => (item.to === "/app/contact" ? [item, FEEDBACK] : [item]))
     : SECONDARY;
 
-  const [collapsed, setCollapsed] = React.useState(false);
+  const { collapsed, toggleCollapsed } = useRailCollapsed();
   const active = sectionForPath(pathname);
 
   /*
@@ -124,7 +124,7 @@ export function CoupleShell({ children }: { children: ReactNode }) {
         >
           <BrandLogo height={collapsed ? 26 : 46} tone="full" />
           <button
-            onClick={() => setCollapsed((c) => !c)}
+            onClick={toggleCollapsed}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             className="rounded-lg p-1.5 text-text/50 transition hover:bg-primary/5 hover:text-text"
           >

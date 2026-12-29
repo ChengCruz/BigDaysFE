@@ -31,6 +31,7 @@ import { useTheme } from "../../context/ThemeContext";
 import { getRoleLabel } from "../../utils/jwtUtils";
 import { hasUnseenRelease } from "../../utils/whatsNew";
 import { useFeedbackStatus } from "../../api/hooks/useFeedbackApi";
+import { useRailCollapsed } from "./useRailCollapsed";
 
 interface SidebarLink {
   group: "Current event" | "Event day" | "Account";
@@ -104,7 +105,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     ? links.filter(l => STAFF_ALLOWED_PATHS.some(path => l.to.startsWith(path)))
     : links;
 
-  const [collapsed, setCollapsed] = React.useState(false);
+  const { collapsed, toggleCollapsed } = useRailCollapsed();
 
   return (
     <>
@@ -146,7 +147,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
             <div className="flex items-center gap-1">
               <button
                 className="hidden md:inline-flex p-1.5 rounded-lg text-text/50 hover:text-text hover:bg-primary/5 dark:text-white/40 dark:hover:text-white dark:hover:bg-white/10 transition"
-                onClick={() => setCollapsed((c) => !c)}
+                onClick={toggleCollapsed}
                 aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
               >
                 {collapsed ? (

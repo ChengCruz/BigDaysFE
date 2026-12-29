@@ -247,3 +247,64 @@ test.describe('Floor Plan: No event selected', () => {
     await expect(page.getByRole('button', { name: 'Create Your First Event' })).toBeVisible();
   });
 });
+
+// ── Sidebar ───────────────────────────────────────────────────────────────────
+
+test.describe('Floor Plan sidebar default', () => {
+  test('leaves the mobile drawer labelled', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile', 'Drawer is mobile only');
+    await gotoFloorPlan(page);
+    await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+    await expect(page.locator('[data-tour="sidebar-nav"]').getByText('Floor Plan')).toBeVisible();
+  });
+
+  test('keeps drawer labels below md with a larger default font', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Sets its own viewport');
+    await gotoFloorPlan(page);
+    // md is 48rem, so a 20px default font moves it from 768px to 960px.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Page.enable');
+    await cdp.send('Page.setFontSizes', { fontSizes: { standard: 20 } });
+    await page.setViewportSize({ width: 800, height: 900 });
+    await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+    await expect(page.locator('[data-tour="sidebar-nav"]').getByText('Floor Plan')).toBeVisible();
+  });
+
+  test('collapses on each visit and restores the preference elsewhere', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === 'mobile', 'The collapse toggle is desktop only');
+    const expand = page.getByRole('button', { name: 'Expand sidebar' });
+    const collapse = page.getByRole('button', { name: 'Collapse sidebar' });
+    const nav = page.locator('[data-tour="sidebar-nav"]');
+    const goFloorPlan = () => nav.locator('a[href="/app/tables/floorplan"]').click();
+    const goEvents = () => nav.locator('a[href="/app/events"]').click();
+
+    // Direct load (with a trailing slash) starts collapsed, and can be expanded.
+    await gotoFloorPlan(page);
+    await page.goto('/app/tables/floorplan/');
+    await expect(expand).toBeVisible();
+    await expand.click();
+    await expect(collapse).toBeVisible();
+
+    // Expanded preference elsewhere; re-entry is collapsed again.
+    await goEvents();
+    await expect(collapse).toBeVisible();
+    await goFloorPlan();
+    await expect(expand).toBeVisible();
+
+    // Collapsed preference elsewhere survives expanding on Floor Plan.
+    await goEvents();
+    await collapse.click();
+    await goFloorPlan();
+    await expand.click();
+    await goEvents();
+    await expect(expand).toBeVisible();
+
+    // And an expanded one survives expanding then collapsing on Floor Plan.
+    await expand.click();
+    await goFloorPlan();
+    await expand.click();
+    await collapse.click();
+    await goEvents();
+    await expect(collapse).toBeVisible();
+  });
+});
