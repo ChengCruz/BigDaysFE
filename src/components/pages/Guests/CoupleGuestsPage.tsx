@@ -45,6 +45,7 @@ import { RsvpFormModal } from "../../molecules/RsvpFormModal";
 import QrStatusBadge from "../../molecules/QrStatusBadge";
 
 import { useRsvpDesign } from "../../../api/hooks/useRsvpDesignApi";
+import { MoveToNewDesigner } from "../../organisms/MoveToNewDesigner";
 import { designerBuiltIn, designerQuestions, questionsInDesigner, questionsLine } from "../../../utils/questionsHome";
 import { useQuestionsLiveSync } from "../../../api/hooks/useFormFieldsApi";
 import { useEventContext } from "../../../context/EventContext";
@@ -501,6 +502,8 @@ export default function CoupleGuestsPage() {
           <span className="text-[10.5px] text-text/55">{repliesLine}</span>
         </button>
       </div>
+
+      <MoveToNewDesigner key={eventId} variant="card" eventId={eventId} event={event} replyCount={rsvps.length} questionCount={formFields.length} />
 
       <p className="-mt-3 text-[12px] text-text/55">
         Main path: Design invite → Preview → Publish &amp; Share → Replies. Preview and publish happen in the designer.

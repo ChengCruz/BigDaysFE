@@ -25,6 +25,7 @@ import { useEventContext } from "../../../context/EventContext";
 import { useAuth } from "../../../api/hooks/useAuth";
 import { useQueryClient } from "@tanstack/react-query";
 import { NoEventsState } from "../../molecules/NoEventsState";
+import { MoveToNewDesigner } from "../../organisms/MoveToNewDesigner";
 import { designerQuestions, questionsInDesigner, questionsLine } from "../../../utils/questionsHome";
 import { StatsCard } from "../../atoms/StatsCard";
 import { buildRsvpRows } from "../../../utils/rsvpExport";
@@ -133,6 +134,8 @@ export default function RsvpsPage() {
         <StatsCard label="Total Pax" value={totals.pax} variant="success" size="sm" icon={<UserGroupIcon className="w-4 h-4" />} />
         <StatsCard label="Declined (RSVPs)" value={totals.declined} variant="secondary" size="sm" icon={<ClipboardListIcon className="w-4 h-4" />} />
       </div>
+
+      <MoveToNewDesigner key={eventId} variant="strip" className="-mt-2 mb-5" eventId={eventId} event={event} replyCount={rsvps.length} questionCount={allQuestions.length} />
 
       {inDesigner && (
         <div data-testid="questions-strip" className="-mt-2 mb-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border border-primary/15 bg-white px-4 py-3">
