@@ -1,0 +1,127 @@
+/* Studio kit for the working pages: Guests, RSVPs, Check-in, Crew and Checklist.
+   Classes start with st- and only apply inside .studio (or a StudioDialog, which carries .studio itself). */
+.studio {
+  --st-ink: #352821;
+  --st-muted: #6b5a51;
+  --st-line: #e7ddd3;
+  --st-field: #d9ccc1;
+  --st-rust: #963f27;
+  --st-rust-soft: #82361f;
+  --st-wash: #f8e9df;
+  --st-hover: #f5e8dd;
+  --st-detail: #fcf8f3;
+  --st-panel: #fff;
+  --st-green: #205c45;
+  color: var(--st-ink);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+:root.slate .studio {
+  --st-ink: #1f2935;
+  --st-muted: #51606f;
+  --st-line: #dce2e8;
+  --st-field: #c5ced7;
+  --st-rust: #2f5474;
+  --st-rust-soft: #284864;
+  --st-wash: #e6edf3;
+  --st-hover: #e9eff4;
+  --st-detail: #f5f8fa;
+}
+.st-page { width: 100%; max-width: 1180px; margin-inline: auto; display: grid; gap: 16px; align-content: start; }
+.st-page > *, .st-stack > * { min-width: 0; }
+.st-stack { display: grid; gap: 16px; align-content: start; }
+.st-h1, .st-h2, .st-h3 { font-family: var(--font-display); font-weight: 400; letter-spacing: -0.02em; line-height: 1.16; color: var(--st-ink); margin: 0; }
+.st-h1 { font-size: 36px; }
+.st-h2 { font-size: 25px; }
+.st-h3 { font-size: 21px; }
+.st-sub { font-size: 13px; color: var(--st-muted); }
+.st-cap { font: 600 11px/1.4 var(--font-label); letter-spacing: 0.12em; text-transform: uppercase; color: var(--st-rust); }
+.st-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.st-tools { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.st-panel { border: 1px solid var(--st-line); background: var(--st-panel); border-radius: 15px; box-shadow: 0 2px 4px rgb(67 32 3 / 0.02); }
+.st-pad { padding: 20px; }
+
+.st-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--st-field); border-radius: 9px; background: var(--st-panel); color: inherit; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.st-btn:hover { background: var(--st-hover); color: var(--st-rust-soft); }
+.st-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.st-btn-primary, .st-btn-primary:hover { background: var(--st-rust); border-color: var(--st-rust); color: #fff; }
+.st-btn-primary:hover:not(:disabled) { background: var(--st-rust-soft); }
+.st-btn-soft { background: var(--st-wash); color: var(--st-rust-soft); }
+.st-btn-plain { background: none; border-color: transparent; }
+.st-btn-link { background: none; border-color: transparent; padding-inline: 4px; color: var(--st-rust); text-decoration: underline; text-underline-offset: 4px; }
+.st-btn-danger { color: #902f20; }
+.st-btn-big { min-height: 52px; font-size: 16px; }
+.st-btn-icon { width: 44px; padding: 4px; }
+
+.st-field { display: grid; gap: 5px; font-weight: 600; }
+.st-input { width: 100%; min-height: 38px; padding: 8px 12px; border: 1px solid var(--st-field); border-radius: 9px; background: var(--st-panel); color: inherit; font-weight: 400; }
+.studio :is(button, a, input, select, textarea, summary):focus-visible { outline: 3px solid #2466a0; outline-offset: 2px; }
+
+.st-seg { display: flex; padding: 3px; border: 1px solid var(--st-line); border-radius: 12px; background: var(--st-panel); }
+.st-seg > button { min-height: 32px; padding: 6px 12px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.st-seg > button:hover { background: var(--st-hover); }
+.st-seg > button[aria-pressed="true"] { background: var(--st-rust); color: #fff; }
+.st-seg-big > button { flex: 1; min-height: 52px; font-size: 16px; }
+.st-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.st-chips > button { min-height: 38px; padding: 8px 14px; border: 1px solid var(--st-field); border-radius: 30px; background: var(--st-panel); font-size: 13px; font-weight: 600; cursor: pointer; }
+.st-chips > button:hover { background: var(--st-hover); }
+.st-chips > button[aria-pressed="true"] { background: var(--st-rust); border-color: var(--st-rust); color: #fff; }
+
+.st-metrics { display: flex; padding: 15px 0; }
+.st-metrics > div { flex: 1; min-width: 0; padding: 0 20px; }
+.st-metrics > div + div { border-left: 1px solid var(--st-line); }
+.st-metrics b { display: block; font-size: 23px; line-height: 1.3; font-weight: 700; }
+.st-metrics span, .st-metrics small { display: block; font-size: 13px; color: var(--st-muted); }
+
+.st-tag { display: inline-block; padding: 4px 9px; border-radius: 20px; font-size: 12px; font-weight: 600; color: var(--st-green); background: #e7f2eb; }
+.st-tag-warn { color: #803810; background: #ffefd9; }
+.st-tag-quiet { color: #60534a; background: #f3efea; }
+
+.st-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 17px; }
+.st-row + .st-row, .st-line + .st-line { border-top: 1px solid var(--st-line); }
+.st-expand { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 13px 16px; text-align: left; cursor: pointer; }
+.st-expand:hover { background: var(--st-detail); }
+.st-line:first-child > .st-expand { border-radius: 15px 15px 0 0; }
+.st-grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.st-end { text-align: right; flex-shrink: 0; }
+.st-name { display: block; font-size: 15px; font-weight: 700; }
+.st-small { display: block; font-size: 13px; color: var(--st-muted); }
+.st-initial { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 50%; background: #f3e6d9; color: #79361e; font-size: 12px; font-weight: 650; }
+:root.slate .st-initial { background: var(--st-wash); color: var(--st-rust-soft); }
+.st-detail { padding: 16px 20px; border-radius: 10px; background: var(--st-detail); }
+.st-answers { display: grid; grid-template-columns: minmax(90px, 1fr) 2fr; gap: 10px; margin: 10px 0; overflow-wrap: anywhere; }
+.st-answers dt { color: var(--st-muted); }
+.st-answers dd { margin: 0; }
+.st-details > summary { padding: 10px 0; color: var(--st-rust); font-size: 13px; font-weight: 600; cursor: pointer; }
+
+.st-table { width: 100%; border-collapse: collapse; text-align: left; }
+.st-table th, .st-table td { padding: 10px 15px; border-bottom: 1px solid var(--st-line); }
+.st-table th { padding-block: 14px; font: 600 11px/1.4 var(--font-label); letter-spacing: 0.12em; text-transform: uppercase; color: var(--st-muted); }
+.st-table tbody tr:last-child td { border-bottom: 0; }
+.st-table tbody tr:hover { background: var(--st-detail); }
+
+.st-empty { padding: 54px 20px; text-align: center; }
+.st-empty p { max-width: 440px; margin: 12px auto; color: var(--st-muted); }
+
+.st-dialog { margin: auto; width: min(456px, 94vw); max-height: 90dvh; padding: 23px; overflow-y: auto; border: 1px solid var(--st-line); border-radius: 15px; background: var(--st-panel); }
+.st-dialog::backdrop { background: rgb(48 34 23 / 0.4); }
+
+@media (max-width: 800px) {
+  .st-page, .st-stack { gap: 12px; }
+  .st-h1 { font-size: 28px; }
+  .st-h2 { font-size: 22px; }
+  .st-pad { padding: 14px; }
+  .st-btn, .st-input, .st-seg > button, .st-chips > button, .st-details > summary { min-height: 44px; }
+  .st-btn { padding: 8px 10px; }
+  .st-input { font-size: 16px; }
+  .st-chips { gap: 4px; }
+  .st-chips > button { padding: 6px 8px; font-size: 12px; }
+  .st-metrics { padding: 12px 0; }
+  .st-metrics > div { padding: 0 10px; }
+  .st-metrics b { font-size: 20px; }
+  .st-metrics span, .st-metrics small, .st-sub, .st-small { font-size: 12px; }
+  .st-row, .st-expand { padding: 11px; gap: 8px; }
+  .st-initial { width: 30px; height: 30px; }
+  .st-detail { padding: 12px; }
+}
