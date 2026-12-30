@@ -135,14 +135,14 @@ export const TOURS: TourDefinition[] = [
         target: '[data-tour="rsvps-stats"]',
         title: "Totals",
         content:
-          "Total RSVPs received and total pax (number of people) coming.",
+          "How many replies you have, how many people are coming and how many declined.",
       },
       {
         ...commonStepProps,
         target: '[data-tour="rsvps-search"]',
         title: "Search guests",
         content:
-          "Find a specific guest by typing their name.",
+          "Find a reply by name, or show only who is coming or declined. Open a row to read the full reply.",
       },
     ],
   },
@@ -379,7 +379,7 @@ export const TOURS: TourDefinition[] = [
         target: '[data-tour="checkin-stats"]',
         title: "Live count",
         content:
-          "See how many guests have arrived vs. how many are still on the way, updated in real time.",
+          "See how many guests have arrived and how many are still on the way.",
       },
       {
         ...commonStepProps,
