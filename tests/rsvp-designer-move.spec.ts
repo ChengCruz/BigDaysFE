@@ -70,6 +70,7 @@ test.describe('Move to the new designer', () => {
       await expect(box(page)).toContainText('Your guest link still works');
       await expect(dialog(page)).toHaveCount(0);
       expect(s.moves).toBe(1);
+      if (mode === 'couple') await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
       await expect(page.locator(`a[href="/app/rsvps/designer?event=${MOCK_EVENT_GUID}&tool=questions"]`).first()).toBeVisible();
     });
   }
@@ -316,6 +317,7 @@ test('serveEventOnNewDesigner keeps the couple page free of the move card', asyn
   await gotoAuthenticated(page, '/app/guests');
   await serveEventOnNewDesigner(page);
   await page.reload();
+  await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
   await expect(page.locator(`a[href="/app/rsvps/designer?event=${MOCK_EVENT_GUID}&tool=questions"]`).first()).toBeVisible();
   await expect(box(page)).toHaveCount(0);
 });

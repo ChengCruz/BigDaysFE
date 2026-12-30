@@ -122,7 +122,7 @@ test.describe('The route renders a different body per mode, from one url', () =>
   });
 });
 
-test.describe('Step 1 on the guest list points at the section-matching url', () => {
+test.describe('Manage invitation on the guest list points at the section-matching url', () => {
   test('navigates to /app/form-fields, never /app/events/:id/form-fields', async ({ page }) => {
     await forceCoupleMode(page);
     await gotoAuthenticated(page, '/app/guests');
@@ -130,30 +130,27 @@ test.describe('Step 1 on the guest list points at the section-matching url', () 
     await page.reload();
     await page.waitForLoadState('networkidle');
 
-    await page.getByRole('button', { name: /^Optional Questions/ }).click();
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
+    await page.getByRole('button', { name: 'Edit questions' }).click();
 
     await expect(page).toHaveURL(/\/app\/form-fields$/);
     // The url that would light up Home instead of Guests.
     await expect(page).not.toHaveURL(/\/app\/events\//);
   });
 
-  test('the main path reads design invite, then replies, with questions optional (J03)', async ({ page }) => {
+  test('the invitation options read design, questions, then preview and publish (J03)', async ({ page }) => {
     await forceCoupleMode(page);
     await gotoAuthenticated(page, '/app/guests');
     await page.waitForLoadState('networkidle');
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
 
-    // Spec J03: Design invite -> Preview -> Publish & Share -> Replies, questions
-    // are an optional card. Assert on position, not just presence.
-    await expect(page.getByText(/Main path: Design invite → Preview → Publish & Share → Replies/)).toBeVisible();
-    const designBox = await page.locator('main').getByRole('link', { name: /Design invite/ }).boundingBox();
-    const questionsBox = await page.getByRole('button', { name: /^Optional Questions/ }).boundingBox();
-    const repliesBox = await page.getByRole('button', { name: /^Step 2 Replies/ }).boundingBox();
-    expect(designBox!.x).toBeLessThan(questionsBox!.x);
-    expect(questionsBox!.x).toBeLessThan(repliesBox!.x);
-    await expect(page.locator('main').getByText('Opens in a new tab')).toBeVisible();
+    // Assert on order, not just presence.
+    const entries = page.getByTestId('invitation-card').locator('a, button');
+    await expect(entries).toContainText(['Design invite', 'Edit questions', 'Guest details', 'Preview, publish and share']);
+    await expect(page.getByRole('dialog')).toContainText('The designer opens in a new tab.');
   });
 
-  test('step 1 reads "Basic RSVP only" when no questions exist yet', async ({ page }) => {
+  test('Manage invitation reads "Basic RSVP only" when no questions exist yet', async ({ page }) => {
     await forceCoupleMode(page);
     await gotoAuthenticated(page, '/app/guests');
     await page.waitForLoadState('networkidle');
@@ -161,6 +158,7 @@ test.describe('Step 1 on the guest list points at the section-matching url', () 
     // questions is a valid setup (spec section 4), not a failure, so the old
     // "Not set up yet" wording is gone. A failed load is covered in
     // rsvp-host-summary.spec.ts (Q01).
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
     await expect(page.locator('text=Basic RSVP only')).toBeVisible();
     await expect(page.locator('text=Not set up yet')).toHaveCount(0);
   });

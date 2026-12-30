@@ -87,34 +87,31 @@ async function openCouple(page: Page, server: Server) {
   await page.waitForLoadState('networkidle');
 }
 
-/** The value inside the stat card with this exact label. */
-function statValue(page: Page, label: string) {
-  return page
-    .getByTestId('guest-stats')
-    .getByText(label, { exact: true })
-    .locator('xpath=../following-sibling::p[1]');
-}
+const figures = (page: Page) => page.getByTestId('guest-stats').locator('.st-metrics > div');
+const breakdown = (page: Page) => page.getByTestId('guest-stats').locator('.st-detail');
+const guestRow = (page: Page, name: string) => page.getByRole('button', { name: new RegExp(name) }).first();
 
-async function expectStat(page: Page, label: string, value: number) {
-  await expect(statValue(page, label).first(), `stat "${label}"`).toHaveText(String(value));
+/** Seats needed, without a table, replies, then the breakdown's text (read without opening it). */
+async function expectSummary(page: Page, seats: number, noTable: number, replies: number, coming: number, declined: number) {
+  await expect(figures(page)).toContainText([`${seats}Seats needed`, `${noTable}Without a table`, `${replies}Replies`]);
+  await expect(breakdown(page)).toContainText(new RegExp(`coming · ${coming} seats? · ${declined} declined`));
+  await expect(breakdown(page)).toContainText(`${seats - noTable} seated · ${noTable} without a table.`);
 }
 
 test.describe('G01: Couple mode summary uses RSVP rows for replies and pax for people', () => {
-  test('Wong 5, Tan 0, Lee 2, manual 3 => Replies 3, coming 7, declined 1, manual 3, seats 10', async ({ page }) => {
+  test('Wong 5, Tan 0, Lee 2, guest without RSVP 3 => Replies 3, coming 7, declined 1, seats 10', async ({ page }) => {
     await openCouple(page, { rsvps: G01_RSVPS, guests: G01_GUESTS });
 
-    await expectStat(page, 'Replies', 3); // not 4: the manual guest is not a reply
-    await expectStat(page, 'People coming', 7);
-    await expectStat(page, 'Can’t make it (replies)', 1);
-    await expectStat(page, 'Added by you (people)', 3);
-    await expectStat(page, 'Seats needed (people)', 10); // 7 + 3, the decline adds nothing
-    await expectStat(page, 'No table yet (people)', 10);
+    // Replies is 3, not 4 (a guest without an RSVP is not a reply); the decline adds no seat.
+    await expectSummary(page, 10, 10, 3, 7, 1);
+    await expect(breakdown(page)).toContainText('1 guest without an RSVP · 3 seats.');
+    await expect(page.locator('body')).not.toContainText('Added by you');
 
     // No invented reply rate or pending figure: the invite count is unknown.
     await expect(page.locator('body')).not.toContainText(/pending|reply rate|response rate/i);
-    // The manual guest is listed once, marked as added by the host, and the decline is still shown.
-    await expect(page.getByRole('button', { name: /Uncle Manual/ })).toContainText('Added by you');
-    await expect(page.getByRole('button', { name: /Tan Family/ })).toContainText('Not coming');
+    // The guest without an RSVP is listed once, and the decline is still shown.
+    await expect(guestRow(page, 'Uncle Manual')).toContainText('No RSVP');
+    await expect(guestRow(page, 'Tan Family')).toContainText('Declined');
     await expect(page.locator('li')).toHaveCount(4);
   });
 
@@ -123,23 +120,18 @@ test.describe('G01: Couple mode summary uses RSVP rows for replies and pax for p
       rsvps: G01_RSVPS,
       guests: [guest('g-wong', 'Wong Family', 5, 'r-wong', 'tbl-1'), G01_GUESTS[1], G01_GUESTS[2]],
     });
-    await expectStat(page, 'Seats needed (people)', 10);
-    await expectStat(page, 'No table yet (people)', 5);
+    await expectSummary(page, 10, 5, 3, 7, 1);
   });
 });
 
 test.describe('G01: Planner mode shows the same numbers on the RSVPs page', () => {
-  test('Total RSVPs 3, Total Pax 7, Declined 1 (manual guest is not an RSVP)', async ({ page }) => {
+  test('Replies 3, People coming 7, Declined 1 (manual guest is not an RSVP)', async ({ page }) => {
     await gotoAuthenticated(page, '/app/rsvps');
     await serve(page, { rsvps: G01_RSVPS, guests: G01_GUESTS });
     await page.reload();
     await page.waitForLoadState('networkidle');
 
-    const stat = (label: string) =>
-      page.locator('[data-tour="rsvps-stats"]').getByText(label, { exact: true }).locator('../..');
-    await expect(stat('Total RSVPs')).toContainText('3');
-    await expect(stat('Total Pax')).toContainText('7');
-    await expect(stat('Declined (RSVPs)')).toContainText('1');
+    await expect(page.locator('[data-tour="rsvps-stats"] .st-metrics > div')).toContainText(['3Replies', '7People coming', '1Declined']);
   });
 
   test('Guests page keeps a decline-free row count and keeps a real 0 pax at 0', async ({ page }) => {
@@ -166,41 +158,35 @@ test.describe('G02: host edits 5 -> 3 -> 0 -> 2 follow the server, not a cached 
       guests: [guest('g-wong', 'Wong Family', 5, 'r-wong', 'tbl-1'), guest('g-lee', 'Lee Family', 2, 'r-lee')],
     };
     await openCouple(page, server);
-    await expectStat(page, 'People coming', 7);
-    await expectStat(page, 'No table yet (people)', 2);
+    await expectSummary(page, 7, 2, 2, 7, 0);
 
     // 5 -> 3: same guest row, still seated.
     server.rsvps = [rsvp('r-wong', 'Wong Family', 3), server.rsvps[1]];
     server.guests = [guest('g-wong', 'Wong Family', 3, 'r-wong', 'tbl-1'), server.guests[1]];
     await page.reload();
     await page.waitForLoadState('networkidle');
-    await expectStat(page, 'People coming', 5);
-    await expect(page.getByRole('button', { name: /Wong Family/ })).toContainText('3 seats');
+    await expectSummary(page, 5, 2, 2, 5, 0);
+    await expect(guestRow(page, 'Wong Family')).toContainText('3 seats');
 
     // 3 -> 0: the BE soft-deletes the Guest row. The RSVP stays and still counts as a reply.
     server.rsvps = [rsvp('r-wong', 'Wong Family', 0), server.rsvps[1]];
     server.guests = [server.guests[1]];
     await page.reload();
     await page.waitForLoadState('networkidle');
-    await expectStat(page, 'Replies', 2);
-    await expectStat(page, 'People coming', 2);
-    await expectStat(page, 'Can’t make it (replies)', 1);
-    await expect(page.getByRole('button', { name: /Wong Family/ })).toContainText('Not coming');
-    await expectStat(page, 'Seats needed (people)', 2);
+    await expectSummary(page, 2, 2, 2, 2, 1);
+    await expect(guestRow(page, 'Wong Family')).toContainText('Declined');
 
     // 0 -> 2: the same guest row comes back WITHOUT its old table.
     server.rsvps = [rsvp('r-wong', 'Wong Family', 2), server.rsvps[1]];
     server.guests = [guest('g-wong', 'Wong Family', 2, 'r-wong'), server.guests[0]];
     await page.reload();
     await page.waitForLoadState('networkidle');
-    await expectStat(page, 'People coming', 4);
-    await expectStat(page, 'Can’t make it (replies)', 0);
-    await expectStat(page, 'No table yet (people)', 4);
-    await expect(page.getByRole('button', { name: /Wong Family/ })).toContainText('2 seats');
+    await expectSummary(page, 4, 4, 2, 4, 0);
+    await expect(guestRow(page, 'Wong Family')).toContainText('2 seats');
   });
 });
 
-// R-006: the REAL G02, through the host edit modal (Couple "Edit their reply").
+// R-006: the REAL G02, through the host edit modal (Couple "Edit RSVP").
 // The mock server applies each /rsvp/Update the way the BE does: a decline
 // (pax 0) soft-deletes the Guest row, 0 -> N restores it without its old table,
 // and 5 -> 3 keeps the row and its table.
@@ -255,7 +241,7 @@ test.describe('G02: host edits 5 -> 3 -> 0 -> 2 through the edit modal', () => {
   }
 
   async function edit(page: Page, name: string, change: (form: ReturnType<Page['locator']>) => Promise<void>) {
-    const editBtn = page.locator('li').filter({ hasText: name }).getByRole('button', { name: 'Edit their reply' });
+    const editBtn = page.locator('li').filter({ hasText: name }).getByRole('button', { name: 'Edit RSVP' });
     if (!(await editBtn.isVisible())) await page.getByRole('button', { name: new RegExp(name) }).first().click();
     await editBtn.click();
     const form = page.locator('form').filter({ hasText: 'Guest Name' });
@@ -267,7 +253,7 @@ test.describe('G02: host edits 5 -> 3 -> 0 -> 2 through the edit modal', () => {
 
   test('Wong 5 -> 3 -> 0 -> 2: each Update keeps the phone exactly, answers follow the rules, Guest/seat follow the server', async ({ page }) => {
     const updates = await openEditable(page);
-    await expectStat(page, 'People coming', 13); // 5 + 2 + 4 + 2
+    await expectSummary(page, 13, 8, 4, 13, 0); // 5 + 2 + 4 + 2, Wong seated
 
     // 5 -> 3
     await edit(page, 'Wong Family', async (f) => {
@@ -278,28 +264,27 @@ test.describe('G02: host edits 5 -> 3 -> 0 -> 2 through the edit modal', () => {
     });
     await expect.poll(() => updates.length).toBe(1);
     expect(updates[0]).toMatchObject({ rsvpGuid: 'r-wong', noOfPax: 3, phoneNo: '60123456789', answers: [{ questionId: '1', text: 'Chicken' }] });
-    await expectStat(page, 'People coming', 11);
-    await expect(page.getByRole('button', { name: /Wong Family/ })).toContainText('3 seats');
+    await expectSummary(page, 11, 8, 4, 11, 0);
+    await expect(guestRow(page, 'Wong Family')).toContainText('3 seats');
 
-    // 3 -> 0: a decline (the explicit "Not attending" choice, never a typed 0) needs neither a
+    // 3 -> 0: a decline (the explicit "Declined" choice, never a typed 0) needs neither a
     // phone nor the attending-only required question.
     await edit(page, 'Wong Family', async (f) => {
       await f.getByPlaceholder('e.g. 123456789').fill('');
       await f.getByLabel('Meal choice').fill('');
-      await f.getByRole('radio', { name: 'Not attending' }).check();
+      await f.getByRole('radio', { name: 'Declined' }).check();
       await expect(pax(f)).toHaveCount(0);
       await save(f).click();
     });
     await expect.poll(() => updates.length).toBe(2);
     expect(updates[1]).toMatchObject({ rsvpGuid: 'r-wong', noOfPax: 0, isAttending: false, phoneNo: '' });
-    await expectStat(page, 'Can’t make it (replies)', 1);
-    await expect(page.getByRole('button', { name: /Wong Family/ })).toContainText('Not coming');
-    await expectStat(page, 'People coming', 8);
+    await expectSummary(page, 8, 8, 4, 8, 1);
+    await expect(guestRow(page, 'Wong Family')).toContainText('Declined');
 
     // 0 -> 2: attending again, so the phone and the required question are asked for again.
     await edit(page, 'Wong Family', async (f) => {
-      await expect(f.getByRole('radio', { name: 'Not attending' })).toBeChecked();
-      await f.getByRole('radio', { name: 'Attending', exact: true }).check();
+      await expect(f.getByRole('radio', { name: 'Declined' })).toBeChecked();
+      await f.getByRole('radio', { name: 'Coming', exact: true }).check();
       // A declined reply has no party size to bring back: the field starts empty.
       await expect(pax(f)).toHaveValue('');
       await pax(f).fill('2');
@@ -313,11 +298,9 @@ test.describe('G02: host edits 5 -> 3 -> 0 -> 2 through the edit modal', () => {
     });
     await expect.poll(() => updates.length).toBe(3);
     expect(updates[2]).toMatchObject({ rsvpGuid: 'r-wong', noOfPax: 2, isAttending: true, phoneNo: '60123456789', answers: [{ questionId: '1', text: 'Fish' }] });
-    await expectStat(page, 'Can’t make it (replies)', 0);
-    await expectStat(page, 'People coming', 10);
+    await expectSummary(page, 10, 10, 4, 10, 0);
     // The guest row came back without its old table.
-    await expect(page.getByRole('button', { name: /Wong Family/ })).toContainText('2 seats');
-    await expectStat(page, 'No table yet (people)', 10);
+    await expect(guestRow(page, 'Wong Family')).toContainText('2 seats');
   });
 
   test('a refused save (HTTP 200, isSuccess false) keeps the modal open with the server message and the typed values; a retry saves', async ({ page }) => {
@@ -330,13 +313,13 @@ test.describe('G02: host edits 5 -> 3 -> 0 -> 2 through the edit modal', () => {
       expect(updates.length).toBe(1);
     });
     // Nothing claimed: the list still shows the server value.
-    await expectStat(page, 'People coming', 13);
+    await expectSummary(page, 13, 8, 4, 13, 0);
     const form = page.locator('form').filter({ hasText: 'Guest Name' });
     await save(form).click();
     await expect(form).toBeHidden();
     await expect.poll(() => updates.length).toBe(2);
     expect(updates[1]).toMatchObject({ rsvpGuid: 'r-wong', noOfPax: 3, phoneNo: '60123456789' });
-    await expectStat(page, 'People coming', 11);
+    await expectSummary(page, 11, 8, 4, 11, 0);
   });
 
   test('non-Malaysian, unlisted and legacy local numbers are written back unchanged on a pax-only edit', async ({ page }) => {
@@ -404,9 +387,10 @@ test.describe('G03: hidden and deleted question answers stay visible', () => {
     await expect(dl.getByText('Meal choice', { exact: true })).toHaveCount(1);
   });
 
-  test('Couple: step 1 counts active and hidden from the full list', async ({ page }) => {
+  test('Couple: Manage invitation counts active and hidden from the full list', async ({ page }) => {
     await openCouple(page, { rsvps: [], guests: [], questions: QUESTIONS });
-    await expect(page.locator('text=2 active · 1 hidden')).toBeVisible();
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
+    await expect(page.getByRole('dialog')).toContainText('2 active questions · 1 required · 1 hidden');
   });
 
   test('Planner RSVPs card keeps the hidden and deleted answers too', async ({ page }) => {
@@ -418,6 +402,7 @@ test.describe('G03: hidden and deleted question answers stay visible', () => {
     });
     await page.reload();
     await page.waitForLoadState('networkidle');
+    await guestRow(page, 'Wong Family').click();
     const card = page.locator('li').filter({ hasText: 'Wong Family' });
     await expect(card).toContainText('Allergies (hidden)');
     await expect(card).toContainText('Peanuts');
@@ -439,12 +424,14 @@ test.describe('Q01: a failed question load is not "no questions"', () => {
     server.questionsStatus = undefined;
     server.questions = QUESTIONS;
     await alert.getByRole('button', { name: 'Retry' }).click();
-    await expect(page.locator('text=2 active · 1 hidden')).toBeVisible();
     await expect(alert).toBeHidden();
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
+    await expect(page.getByRole('dialog')).toContainText('2 active questions · 1 required · 1 hidden');
   });
 
   test('zero questions is a valid setup: "Basic RSVP only", no error', async ({ page }) => {
     await openCouple(page, { rsvps: [], guests: [], questions: [] });
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
     await expect(page.locator('text=Basic RSVP only')).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(page.locator('body')).not.toContainText('Not set up yet');
@@ -467,7 +454,7 @@ test.describe('Q01: a failed question load is not "no questions"', () => {
     page.on('framenavigated', () => { reloaded = true; });
     failGuests = false;
     await page.getByRole('button', { name: 'Try Again' }).click();
-    await expectStat(page, 'Replies', 3);
+    await expect(figures(page)).toContainText(['10Seats needed', '10Without a table', '3Replies']);
     expect(reloaded).toBe(false);
   });
 });

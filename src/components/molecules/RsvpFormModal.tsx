@@ -51,6 +51,8 @@ interface Props {
   eventId: string;
   initial?: Rsvp;
   initialAnswers?: AnswerItem[];
+  /** The couple guest list's wording for a new reply. */
+  addSomeone?: boolean;
   /** May return a promise: the modal stays open, with the error, until it resolves. */
   onSave: (data: CreateRsvpInput, id?: string) => void | Promise<void>;
 }
@@ -69,6 +71,7 @@ export const RsvpFormModal: React.FC<Props> = ({
   eventId,
   initial,
   initialAnswers,
+  addSomeone,
   onSave,
 }) => {
   const { user } = useAuth();
@@ -254,8 +257,11 @@ export const RsvpFormModal: React.FC<Props> = ({
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={dismiss} title={initial ? "Edit RSVP" : "New RSVP"}>
+    <Modal isOpen={isOpen} onClose={dismiss} title={initial ? "Edit RSVP" : addSomeone ? "Add someone" : "New RSVP"}>
       <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+        {addSomeone && !initial && (
+          <p className="text-sm text-text/60">Adds a reply for them. Anyone coming joins your guest list.</p>
+        )}
 
         {/* Guest Name */}
         <FormField

@@ -194,7 +194,7 @@ test.describe('Q01: what the list shows', () => {
     await expect(page.getByText('Basic RSVP only')).toHaveCount(0);
   });
 
-  test('3 active and 2 hidden: grouped, and the Guests card says so', async ({ page }) => {
+  test('3 active and 2 hidden: grouped, and Manage invitation says so', async ({ page }) => {
     const s = newSrv([
       q(1, 'A'), q(2, 'B'), q(3, 'C'),
       q(4, 'D', { isActive: false }), q(5, 'E', { isActive: false }),
@@ -203,7 +203,8 @@ test.describe('Q01: what the list shows', () => {
     await expect(page.locator('[data-question-id]')).toHaveCount(5);
     await expect(page.getByRole('heading', { name: 'Hidden (2)' })).toBeVisible();
     await page.getByRole('button', { name: '← Back to guests' }).click();
-    await expect(page.getByText('3 active · 2 hidden')).toBeVisible();
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
+    await expect(page.getByRole('dialog')).toContainText('3 active questions · 2 hidden');
   });
 
   test('a load failure shows an error with Retry, not an empty list', async ({ page }) => {
@@ -544,21 +545,26 @@ test.describe('Suggestions open a prefilled form and never create directly', () 
 });
 
 test.describe('Writes reach every cache that mirrors the questions', () => {
-  test('the Guests card count updates without a reload, and the internal RSVP list is refetched', async ({ page }) => {
+  test('the Guests invitation count updates without a reload, and the internal RSVP list is refetched', async ({ page }) => {
     const s = newSrv([q(1, 'A')]);
     await open(page, s, '/app/guests');
-    await expect(page.getByText('1 active')).toBeVisible();
-    // Mount the internal-template query (the Add guest modal reads it).
-    await page.getByRole('button', { name: /Add guest|Add a guest|Add/ }).first().click().catch(() => undefined);
+    const manage = page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ });
+    await manage.click();
+    await expect(page.getByRole('dialog')).toContainText('1 active question');
     await page.keyboard.press('Escape');
+    // Mount the internal-template query (the Add someone modal reads it).
+    await page.getByRole('button', { name: '+ Add someone' }).click();
+    await page.getByRole('button', { name: 'Cancel' }).click();
     const before = s.internalGets;
 
-    await page.getByRole('button', { name: /^Optional Questions/ }).click();
+    await manage.click();
+    await page.getByRole('button', { name: 'Edit questions' }).click();
     await page.getByRole('button', { name: '+ Song request' }).click();
     await page.getByRole('button', { name: 'Save question' }).click();
     await expect.poll(() => writes(s, /Create/i).length).toBe(1);
     await page.getByRole('button', { name: '← Back to guests' }).click();
-    await expect(page.getByText('2 active')).toBeVisible();
+    await manage.click();
+    await expect(page.getByRole('dialog')).toContainText('2 active questions');
     // Whether or not that query was mounted, a stale one is never served as fresh.
     expect(s.internalGets).toBeGreaterThanOrEqual(before);
   });
@@ -588,60 +594,45 @@ test.describe('Writes reach every cache that mirrors the questions', () => {
   });
 });
 
-test.describe('J03: the Guests invitation card tells the truth', () => {
+test.describe('J03: the Guests invitation entry tells the truth', () => {
   const card = (page: Page) => page.getByTestId('invitation-card');
+  const manage = (page: Page) => page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ });
+  const openOptions = async (page: Page) => { await manage(page).click(); await expect(card(page)).toBeVisible(); };
 
-  test('no design yet: Create', async ({ page }) => {
-    await open(page, newSrv([], { design: 'none' }), '/app/guests');
-    await expect(card(page)).toContainText('Create');
-    await expect(card(page)).toContainText('Opens in a new tab');
-  });
-
-  test('a saved draft: Continue editing', async ({ page }) => {
-    await open(page, newSrv([], { design: 'draft' }), '/app/guests');
-    await expect(card(page)).toContainText('Continue editing');
-  });
-
-  test('a published design: Published', async ({ page }) => {
-    await open(page, newSrv([], { design: 'published' }), '/app/guests');
-    await expect(card(page)).toContainText('Published');
-  });
+  for (const [design, label, status] of [['none', 'Open designer', 'Draft'], ['draft', 'Open designer', 'Draft'], ['published', 'Manage invitation', 'Published']] as const) {
+    test(`a ${design} design reads ${status}`, async ({ page }) => {
+      await open(page, newSrv([], { design }), '/app/guests');
+      await expect(page.getByRole('button', { name: label })).toBeVisible();
+      await openOptions(page);
+      await expect(card(page)).toContainText(status);
+    });
+  }
 
   for (const design of ['error', 'unknown'] as const) {
-    test(`a ${design} design never claims Published or Create`, async ({ page }) => {
+    test(`a ${design} design claims neither Published nor Draft`, async ({ page }) => {
       await open(page, newSrv([], { design }), '/app/guests');
-      await expect(card(page)).toContainText('Open designer', { timeout: 15_000 });
-      await expect(card(page)).not.toContainText('Published');
-      await expect(card(page)).not.toContainText('Create');
+      await expect(page.getByRole('button', { name: 'Manage invitation' })).toBeVisible({ timeout: 15_000 });
+      await openOptions(page);
+      await expect(card(page)).not.toContainText(/Published|Draft/);
     });
   }
 
   test('the designer link keeps its new-tab security attributes', async ({ page }) => {
     await open(page, newSrv([]), '/app/guests');
-    const link = page.locator('main').getByRole('link', { name: /Design invite/ });
+    await openOptions(page);
+    const link = card(page).getByRole('link', { name: 'Design invite' });
     await expect(link).toHaveAttribute('target', '_blank');
     await expect(link).toHaveAttribute('rel', /noopener/);
     await expect(link).toHaveAttribute('rel', /noreferrer/);
     await expect(link).toHaveAttribute('href', '/app/rsvps/designer');
   });
 
-  test('Replies shows real counts, never a rate, and clicking it resets the filter to Everyone', async ({ page }) => {
-    await open(page, newSrv([]), '/app/guests');
-    const replies = page.getByRole('button', { name: /^Step 2 Replies/ });
-    await expect(replies).toContainText(/No replies yet|\d+ repl(y|ies) · \d+ attending · \d+ declined/);
-    await expect(replies).not.toContainText('%');
-    await page.getByRole('button', { name: 'Coming', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Coming', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    await replies.click();
-    await expect(page.getByRole('button', { name: 'Everyone' })).toHaveAttribute('aria-pressed', 'true');
-  });
-
   test('regaining focus on Guests re-reads the design', async ({ page }) => {
     const s = newSrv([], { design: 'none' });
     await open(page, s, '/app/guests');
-    await expect(card(page)).toContainText('Create');
+    await expect(manage(page)).toHaveText('Open designer');
     s.design = 'published';
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect(card(page)).toContainText('Published');
+    await expect(manage(page)).toHaveText('Manage invitation');
   });
 });
