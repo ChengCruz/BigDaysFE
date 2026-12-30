@@ -98,7 +98,8 @@ async function hostMock(page: Page, opts: { updateReply?: Json; detailFailures?:
 
 async function openListEdit(page: Page, m: HostMock) {
   void m;
-  await page.getByTitle('Edit').first().click();
+  await page.locator('.st-expand').first().click();
+  await page.getByRole('button', { name: 'Edit RSVP' }).click();
   const form = page.locator('form').filter({ hasText: 'Guest Name' });
   await expect(form).toBeVisible();
   return form;

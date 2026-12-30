@@ -74,7 +74,7 @@ export const RsvpFormModal: React.FC<Props> = ({
   const { user } = useAuth();
   const [guestName, setGuestName] = useState(initial?.guestName ?? initial?.name ?? "");
   // The choice is its own control. Typing 0 never turns it into a decline, and choosing
-  // "Not attending" never overwrites the party size typed for attending (it comes back).
+  // "Declined" never overwrites the party size typed for attending (it comes back).
   const [attendance, setAttendance] = useState<Attendance>(() => attendanceOf(initial));
   const [noOfPax, setNoOfPax] = useState<string | number>(() => paxTextOf(initial));
   const paxRef = useRef<HTMLDivElement>(null);
@@ -175,15 +175,15 @@ export const RsvpFormModal: React.FC<Props> = ({
 
     let paxBad = false;
     if (!attending) {
-      setNoOfPaxError(""); // not attending always sends 0
+      setNoOfPaxError(""); // a decline always sends 0
     } else if (noOfPax === "" || noOfPax === null || noOfPax === undefined || String(noOfPax).trim() === "") {
-      setNoOfPaxError("Number of pax is required");
+      setNoOfPaxError("Enter how many people are coming");
       paxBad = true;
     } else if (Number(noOfPax) < 0) {
-      setNoOfPaxError("Number of pax cannot be negative");
+      setNoOfPaxError("The number of people cannot be negative");
       paxBad = true;
     } else if (!Number.isInteger(Number(noOfPax))) {
-      setNoOfPaxError("Number of pax must be a whole number");
+      setNoOfPaxError("The number of people must be a whole number");
       paxBad = true;
     } else if (Number(noOfPax) === 0) {
       setNoOfPaxError(ATTENDING_ZERO_MESSAGE);
@@ -297,9 +297,9 @@ export const RsvpFormModal: React.FC<Props> = ({
 
         {/* Attendance: an explicit choice, never read from the party size */}
         <fieldset className="flex flex-col gap-1" data-testid="rsvp-modal-attendance">
-          <legend className="block font-medium">Attending? <span className="ml-1 text-red-600">*</span></legend>
+          <legend className="block font-medium">Attendance <span className="ml-1 text-red-600">*</span></legend>
           <div className="flex gap-4" role="radiogroup">
-            {([["attending", "Attending"], ["declined", "Not attending"]] as const).map(([value, label]) => (
+            {([["attending", "Coming"], ["declined", "Declined"]] as const).map(([value, label]) => (
               <label key={value} className="inline-flex items-center gap-2">
                 <input
                   type="radio"
@@ -314,12 +314,12 @@ export const RsvpFormModal: React.FC<Props> = ({
           </div>
         </fieldset>
 
-        {/* No of Pax: only for an attending reply (not attending sends 0) */}
+        {/* No of Pax: only for a coming reply (a decline sends 0) */}
         {attending && (
           <div ref={paxRef}>
             <FormField
               id="rsvp-modal-pax"
-              label="No of Pax"
+              label="People attending"
               type="number"
               value={String(noOfPax)}
               onChange={(e) => { setNoOfPax(e.target.value); setNoOfPaxError(""); }}
