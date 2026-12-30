@@ -74,7 +74,7 @@ test.describe('Couple mode: Big Day', () => {
 
     await helpersRow(page).click();
     await page.waitForURL(/\/app\/crew/);
-    await expect(page.getByRole('heading', { name: 'Crew' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Helpers', exact: true })).toBeVisible();
   });
 
   test('the shell no longer offers helpers, so the row is the only path', async ({ page }) => {

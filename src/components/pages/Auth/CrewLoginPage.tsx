@@ -5,31 +5,24 @@ import React, { useState } from "react";
 import { useNavigate, Link, Navigate } from "react-router";
 import { useAuth } from "../../../api/hooks/useAuth";
 import { apiErrorMessage } from "../../../utils/apiError";
-import AuthBrandPanel from "./AuthBrandPanel";
+import { StudioButton } from "../../studio/Studio";
 import { EyeIcon, EyeOffIcon } from "@heroicons/react/solid";
 
-const inputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '0.75rem 0',
-  border: 'none',
-  borderBottom: '1px solid #EDE4D3',
-  background: 'transparent',
-  fontFamily: 'var(--font-serif)',
-  fontSize: '1.1rem',
-  color: '#2A221E',
-  outline: 'none',
-  transition: 'border-color 0.3s ease',
-};
-
-const labelStyle: React.CSSProperties = {
-  display: 'block',
-  fontFamily: 'var(--font-label)',
-  fontSize: '0.7rem',
-  letterSpacing: '0.2em',
-  textTransform: 'uppercase' as const,
-  color: '#6B5D50',
-  marginBottom: '0.6rem',
-};
+/*
+ * The site-wide cookie card floats over the lower right of the screen, which on a
+ * phone or tablet is where the PIN and Sign in are. On this page only, it sits
+ * in the page flow under the form instead.
+ */
+const pageStyle = `body { background-color: var(--color-background); }
+@media (max-width: 1023px) {
+  [aria-labelledby="cookie-consent-heading"] {
+    position: static;
+    width: calc(100% - 32px);
+    max-width: 426px;
+    margin: 0 auto 24px;
+    box-shadow: none;
+  }
+}`;
 
 export default function CrewLoginPage() {
   const { crewLogin, loading, user } = useAuth();
@@ -59,123 +52,80 @@ export default function CrewLoginPage() {
   };
 
   return (
-    <div
-      style={{ display: 'grid', minHeight: '100vh', overflow: 'hidden' }}
-      className="grid-cols-1 md:grid-cols-2 content-start md:content-stretch"
-    >
-      {/* ── Left panel: brand showcase ── */}
-      <AuthBrandPanel />
+    <main className="studio flex flex-col items-center gap-4 px-4 py-4 lg:min-h-screen lg:justify-center">
+      <style>{pageStyle}</style>
 
-      {/* ── Right panel: crew form ── */}
-      <div
-        style={{ background: '#FAF6EF', display: 'flex', flexDirection: 'column', overflowY: 'auto' }}
-        className="px-6 md:px-20"
-      >
-        <div style={{ maxWidth: '26rem', width: '100%', margin: 'auto', padding: '2rem 0' }}>
+      <Link to="/" aria-label="Go to homepage">
+        <img src="/mybigday-logo-newyear.png" alt="My Big Day" width={688} height={567} className="h-20 w-auto md:h-28" />
+      </Link>
 
-          <div className="eyebrow" style={{ marginBottom: '1.25rem' }}>Event Crew</div>
-
-          <h1
-            style={{
-              fontFamily: 'var(--font-display)',
-              fontWeight: 300,
-              fontSize: 'clamp(2.5rem, 5vw, 3.5rem)',
-              marginBottom: '0.75rem',
-              letterSpacing: '-0.02em',
-              lineHeight: 1.05,
-            }}
-          >
-            Crew <em style={{ fontStyle: 'italic', color: '#B4543A' }}>sign-in.</em>
-          </h1>
-
-          <p style={{ color: '#6B5D50', marginBottom: '1.5rem', fontSize: '1.1rem', lineHeight: 1.6, fontFamily: 'var(--font-serif)' }}>
-            For event-day staff: enter the Event Code, Crew ID and PIN your organiser gave you.
-          </p>
-
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.4rem' }}>
-            <div>
-              <label style={labelStyle}>Event Code</label>
-              <input
-                type="text"
-                required
-                value={crewEventCode}
-                onChange={e => setCrewEventCode(e.target.value)}
-                placeholder="Event Code from your organiser"
-                style={inputStyle}
-                onFocus={e => (e.target.style.borderBottomColor = '#B4543A')}
-                onBlur={e => (e.target.style.borderBottomColor = '#EDE4D3')}
-              />
-            </div>
-            <div>
-              <label style={labelStyle}>Crew ID</label>
-              <input
-                type="text"
-                required
-                value={crewCode}
-                onChange={e => setCrewCode(e.target.value)}
-                placeholder="e.g. CR-001"
-                style={inputStyle}
-                onFocus={e => (e.target.style.borderBottomColor = '#B4543A')}
-                onBlur={e => (e.target.style.borderBottomColor = '#EDE4D3')}
-              />
-            </div>
-            <div>
-              <label style={labelStyle}>PIN</label>
-              <div style={{ position: 'relative' }}>
-                <input
-                  type={showCrewPin ? "text" : "password"}
-                  required
-                  value={crewPin}
-                  onChange={e => { const v = e.target.value.replace(/\D/g, "").slice(0, 6); setCrewPin(v); }}
-                  placeholder="4–6 digit PIN"
-                  style={{ ...inputStyle, paddingRight: '2.5rem' }}
-                  onFocus={e => (e.target.style.borderBottomColor = '#B4543A')}
-                  onBlur={e => (e.target.style.borderBottomColor = '#EDE4D3')}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowCrewPin(v => !v)}
-                  style={{ position: 'absolute', right: 0, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', padding: '0.25rem', color: '#6B5D50' }}
-                  aria-label={showCrewPin ? "Hide PIN" : "Show PIN"}
-                >
-                  {showCrewPin ? <EyeOffIcon style={{ width: '1.1rem', height: '1.1rem' }} /> : <EyeIcon style={{ width: '1.1rem', height: '1.1rem' }} />}
-                </button>
-              </div>
-            </div>
-
-            {error && <p style={{ color: '#EF4444', fontSize: '0.9rem', fontFamily: 'var(--font-serif)' }}>{error}</p>}
-
-            <button
-              type="submit"
-              disabled={loading}
-              style={{
-                width: '100%',
-                padding: '1.2rem',
-                background: loading ? '#6B5D50' : '#2A221E',
-                color: '#FAF6EF',
-                border: 'none',
-                fontFamily: 'var(--font-label)',
-                fontSize: '0.75rem',
-                letterSpacing: '0.3em',
-                textTransform: 'uppercase' as const,
-                cursor: loading ? 'not-allowed' : 'pointer',
-                transition: 'background 0.3s ease',
-              }}
-              onMouseEnter={e => { if (!loading) (e.currentTarget as HTMLElement).style.background = '#B4543A'; }}
-              onMouseLeave={e => { if (!loading) (e.currentTarget as HTMLElement).style.background = '#2A221E'; }}
-            >
-              {loading ? "Signing in…" : "Sign In as Crew →"}
-            </button>
-
-            <div style={{ textAlign: 'center', color: '#6B5D50', fontSize: '1rem', fontFamily: 'var(--font-serif)' }}>
-              Not event crew?{" "}
-              <Link to="/login" style={{ color: '#B4543A', textDecoration: 'none', borderBottom: '1px solid #B4543A', paddingBottom: '1px' }}>
-                Admin sign-in
-              </Link>
-            </div>
-          </form>
+      <form onSubmit={handleSubmit} className="st-panel st-stack w-full max-w-[426px] p-[18px] md:p-5">
+        <div>
+          <h1 className="st-h1">Crew sign-in</h1>
+          <p className="mt-1.5">Use the details in your invitation.</p>
         </div>
-      </div>
-    </div>
+
+        <label className="st-field">
+          Event code
+          <input
+            type="text"
+            required
+            autoComplete="off"
+            className="st-input"
+            value={crewEventCode}
+            onChange={e => setCrewEventCode(e.target.value)}
+            placeholder="Event Code from your organiser"
+          />
+        </label>
+        <label className="st-field">
+          Crew ID
+          <input
+            type="text"
+            required
+            className="st-input"
+            value={crewCode}
+            onChange={e => setCrewCode(e.target.value)}
+            placeholder="e.g. CR-001"
+          />
+        </label>
+        <div className="st-field">
+          <label htmlFor="crew-pin">PIN</label>
+          <div className="relative">
+            <input
+              id="crew-pin"
+              type={showCrewPin ? "text" : "password"}
+              inputMode="numeric"
+              required
+              className="st-input !pr-12"
+              value={crewPin}
+              onChange={e => { const v = e.target.value.replace(/\D/g, "").slice(0, 6); setCrewPin(v); }}
+              placeholder="4–6 digit PIN"
+            />
+            <button
+              type="button"
+              onClick={() => setShowCrewPin(v => !v)}
+              className="absolute inset-y-0 right-0 grid w-11 cursor-pointer place-items-center text-[var(--st-muted)]"
+              aria-label={showCrewPin ? "Hide PIN" : "Show PIN"}
+            >
+              {showCrewPin ? <EyeOffIcon className="h-[18px] w-[18px]" /> : <EyeIcon className="h-[18px] w-[18px]" />}
+            </button>
+          </div>
+        </div>
+
+        {error && <p role="alert" className="text-[#902f20]">{error}</p>}
+
+        <StudioButton type="submit" tone="primary" className="st-btn-big w-full" disabled={loading}>
+          {loading ? "Signing in…" : "Sign in"}
+        </StudioButton>
+
+        <p className="st-small">Need a new PIN? Ask the person who invited you.</p>
+        <p className="st-small">
+          Not event crew?{" "}
+          <Link to="/login" className="inline-block py-1 text-[var(--st-rust)] underline underline-offset-4">
+            Admin sign-in
+          </Link>
+        </p>
+      </form>
+    </main>
   );
 }

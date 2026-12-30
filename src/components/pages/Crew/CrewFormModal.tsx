@@ -1,116 +1,62 @@
 // src/components/pages/Crew/CrewFormModal.tsx
-import { useState, useEffect } from "react";
-import { Modal } from "../../molecules/Modal";
-import { FormField } from "../../molecules/FormField";
-import { Button } from "../../atoms/Button";
+import { useState } from "react";
+import { StudioButton, StudioDialog } from "../../studio/Studio";
 import { useCreateCrew, useUpdateCrew, type CrewMember } from "../../../api/hooks/useCrewApi";
-import { CheckCircleIcon } from "@heroicons/react/solid";
+import { formatEventDate } from "../../../utils/eventUtils";
+import { CopyButton } from "./CopyButton";
 import toast from "react-hot-toast";
 
 interface CrewFormModalProps {
-  isOpen: boolean;
+  /** "reset" sets a new PIN through the ordinary update, then shows the invite. */
+  mode: "add" | "edit" | "reset";
+  member?: CrewMember;
   onClose: () => void;
-  initialData?: CrewMember;
+  noun: string;
   eventId: string;
   eventCode?: string;
   eventName?: string;
+  eventDate?: string;
 }
 
-function copyToClipboard(value: string, label: string) {
-  navigator.clipboard?.writeText(value).then(
-    () => toast.success(`${label} copied`),
-    () => toast.error("Could not copy")
-  );
+interface Invite {
+  name: string;
+  crewCode: string;
+  pin: string;
 }
 
-function CredentialRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-gray-50 dark:bg-white/5">
-      <span className="text-xs font-medium text-text/50 dark:text-white/40 uppercase tracking-wide">
-        {label}
-      </span>
-      <div className="flex items-center gap-2">
-        <code className="font-mono text-sm font-semibold">{value}</code>
-        <button
-          type="button"
-          title={`Copy ${label}`}
-          onClick={() => copyToClipboard(value, label)}
-          className="p-1 rounded text-text/40 hover:text-primary dark:text-white/30 dark:hover:text-white transition-colors"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5">
-            <path d="M8 3a1 1 0 011-1h2a1 1 0 110 2H9a1 1 0 01-1-1z" />
-            <path d="M6 3a2 2 0 00-2 2v11a2 2 0 002 2h8a2 2 0 002-2V5a2 2 0 00-2-2 3 3 0 01-3 3H9a3 3 0 01-3-3z" />
-          </svg>
-        </button>
-      </div>
-    </div>
-  );
-}
+const digits = (value: string) => value.replace(/\D/g, "").slice(0, 6);
 
-export function CrewFormModal({ isOpen, onClose, initialData, eventId, eventCode, eventName }: CrewFormModalProps) {
-  const isEdit = !!initialData;
+/** Render it only while open: the fields start from `member` on mount. */
+export function CrewFormModal({ mode, member, onClose, noun, eventId, eventCode, eventName, eventDate }: CrewFormModalProps) {
   const createCrew = useCreateCrew();
   const updateCrew = useUpdateCrew();
 
-  const [name, setName] = useState("");
+  const [name, setName] = useState(member?.name ?? "");
   const [crewCode, setCrewCode] = useState("");
   const [pin, setPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
-  const [isActive, setIsActive] = useState(true);
+  const [isActive, setIsActive] = useState(member?.isActive ?? true);
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ name: string; crewCode: string; pin: string } | null>(null);
-
-  useEffect(() => {
-    if (isOpen) {
-      setName(initialData?.name ?? "");
-      setCrewCode(initialData?.crewCode ?? "");
-      setPin("");
-      setConfirmPin("");
-      setIsActive(initialData?.isActive ?? true);
-      setError(null);
-      setCreated(null);
-    }
-  }, [isOpen, initialData]);
-
-  const handleCopyInvite = () => {
-    if (!created) return;
-    const loginUrl = `${window.location.origin}/crew-login`;
-    const message = [
-      `You're crew for ${eventName ?? "the event"}; sign in at ${loginUrl}:`,
-      `Crew ID: ${created.crewCode}`,
-      `PIN: ${created.pin}`,
-      `Event Code: ${eventCode ?? "—"}`,
-    ].join("\n");
-    copyToClipboard(message, "Invite message");
-  };
+  const [invite, setInvite] = useState<Invite | null>(null);
+  const isPending = createCrew.isPending || updateCrew.isPending;
+  const needsPin = mode !== "edit";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isPending) return;
     setError(null);
 
     if (!name.trim()) {
       setError("Name is required.");
       return;
     }
-
-    if (!isEdit) {
-      // Create: PIN is required
+    if (needsPin) {
       if (!pin) {
         setError("PIN is required.");
         return;
       }
-      if (pin.length < 4 || pin.length > 6) {
-        setError("PIN must be 4–6 digits.");
-        return;
-      }
-      if (pin !== confirmPin) {
-        setError("PINs do not match.");
-        return;
-      }
-    } else if (pin) {
-      // Edit: PIN is optional but if provided must be valid
-      if (pin.length < 4 || pin.length > 6) {
-        setError("PIN must be 4–6 digits.");
+      if (pin.length < 4) {
+        setError("PIN must be 4 to 6 digits.");
         return;
       }
       if (pin !== confirmPin) {
@@ -120,155 +66,176 @@ export function CrewFormModal({ isOpen, onClose, initialData, eventId, eventCode
     }
 
     try {
-      if (isEdit) {
-        await updateCrew.mutateAsync({
-          crewGuid: initialData!.crewGuid,
-          name: name.trim(),
-          isActive,
-          ...(pin ? { pin } : {}),
-        });
-        toast.success(`${name} updated.`);
-        onClose();
-      } else {
+      if (mode === "add") {
         const result = await createCrew.mutateAsync({
           name: name.trim(),
           ...(crewCode.trim() ? { crewCode: crewCode.trim() } : {}),
           pin,
           eventId,
         });
-        toast.success(`${result.name} added to crew.`);
-        setCreated({ name: result.name, crewCode: result.crewCode, pin });
+        setInvite({ name: result.name, crewCode: result.crewCode, pin });
+      } else if (mode === "reset") {
+        // The update always writes the status, so send the current one back unchanged.
+        await updateCrew.mutateAsync({
+          crewGuid: member!.crewGuid,
+          name: member!.name,
+          isActive: member!.isActive,
+          pin,
+        });
+        setInvite({ name: member!.name, crewCode: member!.crewCode, pin });
+      } else {
+        await updateCrew.mutateAsync({ crewGuid: member!.crewGuid, name: name.trim(), isActive });
+        toast.success(`${name.trim()} updated.`);
+        onClose();
       }
     } catch (err: any) {
       setError(err.response?.data?.message || "Something went wrong. Please try again.");
     }
   };
 
-  const isPending = createCrew.isPending || updateCrew.isPending;
+  const inactiveNote = mode === "reset" && member && !member.isActive && (
+    <p role="note" className="rounded-lg bg-[#ffefd9] p-3 text-[#803810]">
+      {member.name} is inactive and cannot sign in. A new PIN does not change that. Use Edit to set them to
+      Active before they use the invite.
+    </p>
+  );
 
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title={created ? "Crew Member Added" : isEdit ? "Edit Crew Member" : "Add Crew Member"}
-      className="max-w-md"
-    >
-      {created ? (
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 text-green-600 dark:text-green-400">
-            <CheckCircleIcon className="h-5 w-5 flex-shrink-0" />
-            <p className="font-medium text-text dark:text-white">{created.name} is ready to sign in</p>
-          </div>
-          <p className="text-sm text-text/60 dark:text-white/50">
-            Send them these; they'll enter all three at the{" "}
-            <span className="font-medium">crew sign-in page</span> ({window.location.origin}/crew-login).
-          </p>
-          <div className="space-y-2">
-            <CredentialRow label="Crew ID" value={created.crewCode} />
-            <CredentialRow label="PIN" value={created.pin} />
-            <CredentialRow label="Event Code" value={eventCode ?? "—"} />
-          </div>
-          <div className="flex gap-3 pt-1">
-            <Button type="button" variant="secondary" onClick={onClose} className="flex-1">
+  if (invite) {
+    const loginUrl = `${window.location.origin}/crew-login`;
+    const code = eventCode ?? "(not available)";
+    const on = eventDate ? ` on ${formatEventDate(eventDate)}` : "";
+    const message = `Hi ${invite.name}, please help with check-in for ${eventName ?? "the event"}${on}. Sign in at ${loginUrl} with event code ${code}, Crew ID ${invite.crewCode} and PIN ${invite.pin}.`;
+    const rows = [
+      ["Sign-in link", loginUrl],
+      ["Event code", code],
+      ["Crew ID", invite.crewCode],
+      ["PIN", invite.pin],
+    ];
+    return (
+      <StudioDialog key="invite" title={`Invite ${invite.name}`} onClose={onClose}>
+        <div className="st-stack">
+          {inactiveNote}
+          <p>Send these details privately.</p>
+          <dl>
+            {rows.map(([label, value]) => (
+              <div key={label} className="st-line flex flex-wrap items-center gap-2 py-2.5">
+                <div className="st-grow">
+                  <dt className="st-small">{label}</dt>
+                  <dd className="break-all">{value}</dd>
+                </div>
+                {(label !== "Event code" || eventCode) && (
+                  <CopyButton value={value} aria-label={`Copy ${label}`}>
+                    Copy
+                  </CopyButton>
+                )}
+              </div>
+            ))}
+          </dl>
+          <div className="st-tools">
+            <CopyButton value={message}>Copy invite message</CopyButton>
+            <StudioButton tone="primary" onClick={onClose}>
               Done
-            </Button>
-            <Button type="button" variant="primary" onClick={handleCopyInvite} className="flex-1">
-              Copy Invite Message
-            </Button>
+            </StudioButton>
           </div>
         </div>
-      ) : (
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <FormField
-          label="Name"
-          type="text"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="e.g. John the Coordinator"
-          required
-        />
+      </StudioDialog>
+    );
+  }
 
-        {!isEdit && (
-          <FormField
-            label="Crew ID"
-            type="text"
-            value={crewCode}
-            onChange={(e) => setCrewCode(e.target.value)}
-            placeholder="Auto-generated if left blank"
-            hint="A short code the crew member will use to log in (e.g. CR-001)"
-          />
-        )}
+  const title = mode === "reset" ? "Reset PIN & reinvite" : `${mode === "add" ? "Add" : "Edit"} ${noun}`;
+  const submitLabel = { add: "Create & prepare invite", edit: "Save", reset: "Reset PIN & prepare invite" }[mode];
 
-        {isEdit && (
-          <div className="flex items-center gap-3 p-3 bg-gray-50 dark:bg-white/5 rounded-lg">
-            <span className="text-sm text-text/60 dark:text-white/40">Crew ID:</span>
-            <span className="font-mono text-sm font-semibold">{initialData?.crewCode}</span>
-          </div>
-        )}
-
-        <FormField
-          label={isEdit ? "New PIN (leave blank to keep current)" : "PIN"}
-          type="password"
-          value={pin}
-          onChange={(e) => {
-            const v = e.target.value.replace(/\D/g, "").slice(0, 6);
-            setPin(v);
-          }}
-          placeholder="4–6 digits"
-          required={!isEdit}
-        />
-
-        {(pin || !isEdit) && (
-          <FormField
-            label="Confirm PIN"
-            type="password"
-            value={confirmPin}
-            onChange={(e) => {
-              const v = e.target.value.replace(/\D/g, "").slice(0, 6);
-              setConfirmPin(v);
-            }}
-            placeholder="Re-enter PIN"
-            required={!isEdit || !!pin}
-            inputMode="numeric"
-          />
-        )}
-
-        {isEdit && (
-          <label className="flex items-center gap-3 cursor-pointer">
-            <div className="relative">
-              <input
-                type="checkbox"
-                className="sr-only"
-                checked={isActive}
-                onChange={(e) => setIsActive(e.target.checked)}
-              />
-              <div
-                className={`w-10 h-6 rounded-full transition-colors ${
-                  isActive ? "bg-primary" : "bg-gray-300 dark:bg-white/20"
-                }`}
-              />
-              <div
-                className={`absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform ${
-                  isActive ? "translate-x-5" : "translate-x-1"
-                }`}
-              />
-            </div>
-            <span className="text-sm font-medium">{isActive ? "Active" : "Inactive"}</span>
+  return (
+    <StudioDialog key="form" title={title} onClose={onClose} busy={isPending}>
+      <form onSubmit={handleSubmit} className="st-stack">
+        {mode === "reset" ? (
+          <>
+            <p>
+              {member!.name} · {member!.crewCode}
+              <br />
+              The old PIN will stop working.
+            </p>
+            {inactiveNote}
+          </>
+        ) : (
+          <label className="st-field">
+            Name
+            <input className="st-input" value={name} onChange={(e) => setName(e.target.value)} required />
           </label>
         )}
 
-        {error && <p className="text-red-500 dark:text-red-400 text-sm">{error}</p>}
+        {mode === "add" && (
+          <details className="st-details">
+            <summary>Choose the Crew ID yourself</summary>
+            <label className="st-field">
+              Crew ID
+              <input
+                className="st-input"
+                value={crewCode}
+                onChange={(e) => setCrewCode(e.target.value)}
+                placeholder="e.g. CR-001"
+              />
+            </label>
+            <span className="st-small">Leave it blank and one is assigned automatically.</span>
+          </details>
+        )}
 
-        <div className="flex gap-3 pt-1">
-          <Button type="button" variant="secondary" onClick={onClose} className="flex-1">
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={isPending} className="flex-1">
-            {isPending ? (isEdit ? "Saving…" : "Adding…") : isEdit ? "Save Changes" : "Add Crew Member"}
-          </Button>
-        </div>
+        {mode === "edit" && (
+          <>
+            <label className="st-field">
+              Status
+              <select
+                className="st-input"
+                value={isActive ? "active" : "inactive"}
+                onChange={(e) => setIsActive(e.target.value === "active")}
+              >
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </label>
+            <span className="st-small">Crew ID: {member!.crewCode}</span>
+          </>
+        )}
+
+        {needsPin && (
+          <>
+            <label className="st-field">
+              New PIN (4 to 6 digits)
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="new-password"
+                className="st-input"
+                value={pin}
+                onChange={(e) => setPin(digits(e.target.value))}
+                required
+              />
+            </label>
+            <label className="st-field">
+              Confirm PIN
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="new-password"
+                className="st-input"
+                value={confirmPin}
+                onChange={(e) => setConfirmPin(digits(e.target.value))}
+                required
+              />
+            </label>
+          </>
+        )}
+
+        {error && (
+          <p role="alert" className="text-[#902f20]">
+            {error}
+          </p>
+        )}
+
+        <StudioButton type="submit" tone="primary" disabled={isPending}>
+          {isPending ? "Saving…" : submitLabel}
+        </StudioButton>
       </form>
-      )}
-    </Modal>
+    </StudioDialog>
   );
 }

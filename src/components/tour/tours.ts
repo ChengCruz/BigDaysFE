@@ -460,7 +460,7 @@ export const TOURS: TourDefinition[] = [
         target: '[data-tour="crew-list"]',
         title: "Manage crew",
         content:
-          "Everyone you've added shows up here. Edit names or remove crew members anytime.",
+          "Everyone you've added shows up here. Use the ••• button to edit someone, reset their PIN or remove them.",
       },
     ],
   },
