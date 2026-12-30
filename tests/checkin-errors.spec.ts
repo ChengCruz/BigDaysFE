@@ -84,8 +84,8 @@ async function seed(page: Page) {
       contentType: 'text/javascript',
       body: `export class Html5Qrcode {
         constructor(id) { window.__qrElement = id; }
-        async start(_cam, _cfg, onDecoded) { window.__scan = onDecoded; }
-        async stop() { window.__scan = undefined; }
+        async start(_cam, _cfg, onDecoded) { this.cb = onDecoded; window.__scan = onDecoded; window.__cameras = (window.__cameras || 0) + 1; }
+        async stop() { if (window.__scan === this.cb) window.__scan = undefined; window.__cameras -= 1; }
       }
       export default { Html5Qrcode };`,
     }),
@@ -141,29 +141,34 @@ async function open(page: Page) {
   await page.evaluate((g) => localStorage.setItem('eventId', g), MOCK_EVENT_GUID);
   await page.goto('/app/checkin');
   await page.waitForLoadState('networkidle');
-  await expect(page.locator('h1:has-text("Guest Check-in")')).toBeVisible();
+  await expect(page.getByTestId('checkin-stats')).toContainText('0 / 8 pax in');
   return state;
 }
 
-const stats = (page: Page) => page.locator('[data-tour="checkin-stats"]');
+const stats = (page: Page) => page.getByTestId('checkin-stats');
+const result = (page: Page) => page.getByTestId('scan-result');
+const searchRow = (page: Page, name: string) => page.getByTestId('checkin-search').getByTestId('guest-row').filter({ hasText: name });
+const openSearch = (page: Page) => page.getByRole('button', { name: 'Search', exact: true }).click();
 const checkedCard = (page: Page) => stats(page).locator('> div').first();
 const remainingCard = (page: Page) => stats(page).locator('> div').nth(1);
 
+/** The camera starts by itself in Scan mode. */
 async function startCamera(page: Page) {
-  await page.getByRole('button', { name: /Start Camera/i }).click();
   await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
 }
 
 /** Nothing about the failed attempt may look like a check-in. */
 async function expectNothingRecorded(page: Page, state: Awaited<ReturnType<typeof seed>>, listGetsBefore: number) {
   await expect(stats(page)).toContainText('0 / 8 pax');
-  await expect(page.getByText(/^Recent:/)).toHaveCount(0);
-  await expect(page.getByText(/pax checked in/)).toHaveCount(0);
-  await expect(page.getByText('Clearing in 2s')).toHaveCount(0);
+  await expect(page.getByTestId('recent-activity')).toContainText('No arrivals yet.');
+  await expect(page.getByText('✓ Checked in')).toHaveCount(0);
   // onSuccess (analytics + /qr/list refetch) did not run.
   await page.waitForTimeout(300);
   expect(state.qrListGets).toBe(listGetsBefore);
 }
+
+/** "Already checked in" reloads the list once, to learn when. Every other refusal reloads nothing. */
+const getsAfter = (before: number, name: string) => before + (name === 'already checked in' ? 1 : 0);
 
 test.describe('R-016 check-in refusals, camera scan', () => {
   for (const c of REFUSALS) {
@@ -173,10 +178,10 @@ test.describe('R-016 check-in refusals, camera scan', () => {
       await startCamera(page);
       const before = state.qrListGets;
       await page.evaluate((t) => (window as unknown as { __scan: (s: string) => void }).__scan(t), 'tok-solo');
-      await expect(page.getByText(c.text)).toBeVisible();
+      await expect(result(page).getByText(c.text)).toBeVisible();
       if (!/already/i.test(c.name)) await expect(page.getByText(/Already checked in/)).toHaveCount(0);
       expect(state.scans).toEqual(['tok-solo']);
-      await expectNothingRecorded(page, state, before);
+      await expectNothingRecorded(page, state, getsAfter(before, c.name));
     });
   }
 });
@@ -187,14 +192,16 @@ test.describe('R-016 check-in refusals, manual Check in', () => {
       const state = await open(page);
       state.refuse = c.reply;
       const before = state.qrListGets;
-      const row = page.locator('div.px-4.py-3', { hasText: 'Solo Guest' });
+      await openSearch(page);
+      const row = searchRow(page, 'Solo Guest');
       await row.getByRole('button', { name: 'Check in' }).click();
-      await expect(page.getByText(c.text)).toBeVisible();
+      await expect(result(page).getByText(c.text)).toBeVisible();
       if (!/already/i.test(c.name)) await expect(page.getByText(/Already checked in/)).toHaveCount(0);
-      // The row is still not checked in.
-      await expect(row.getByRole('button', { name: 'Check in' })).toBeVisible();
       expect(state.scans).toEqual(['tok-solo']);
-      await expectNothingRecorded(page, state, before);
+      await expectNothingRecorded(page, state, getsAfter(before, c.name));
+      // The row is still not checked in.
+      await openSearch(page);
+      await expect(row.getByRole('button', { name: 'Check in' })).toBeVisible();
     });
   }
 });
@@ -203,9 +210,10 @@ test.describe('R-016 stats count only the current guest list', () => {
   for (const how of ['removed', 'declined'] as const) {
     test(`a guest checked in and then ${how} drops out of the counts after a refresh`, async ({ page }) => {
       const state = await open(page);
-      const row = page.locator('div.px-4.py-3', { hasText: 'Pair Guest' });
-      await row.getByRole('button', { name: 'Check in' }).click();
-      await expect(page.getByText('Pair Guest · 2 pax checked in')).toBeVisible();
+      await openSearch(page);
+      await searchRow(page, 'Pair Guest').getByRole('button', { name: 'Check in' }).click();
+      await expect(result(page)).toContainText('✓ Checked in');
+      await expect(result(page)).toContainText('Pair Guest');
       await expect(checkedCard(page)).toContainText(/1\s*\/\s*3/);
       await expect(checkedCard(page)).toContainText('2 / 8 pax');
 
@@ -217,10 +225,10 @@ test.describe('R-016 stats count only the current guest list', () => {
       await page.reload();
       await page.waitForLoadState('networkidle');
 
-      await expect(checkedCard(page)).toContainText(/^Checked In\s*0\s*\/\s*2/);
+      await expect(checkedCard(page)).toContainText(/0\s*\/\s*2 parties/);
       await expect(checkedCard(page)).toContainText('0 / 6 pax');
-      await expect(remainingCard(page)).toContainText(/^Remaining\s*2/);
-      await expect(remainingCard(page)).toContainText('6 pax');
+      await expect(remainingCard(page)).toContainText(/2 parties left/);
+      await expect(remainingCard(page)).toContainText('6 pax left');
       expect(state.checked.get('tok-pair')).toBeTruthy();
     });
   }

@@ -156,7 +156,7 @@ test.describe('View switch', () => {
       sessionStorage.setItem('crew_event_guid', guid);
     }, MOCK_EVENT_GUID);
     await gotoAuthenticatedAsStaff(page, '/app/checkin');
-    await expect(page.getByRole('heading', { name: 'Guest Check-in' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start live check-in' })).toBeVisible();
     await expect(page.getByRole('group', { name: 'Workspace view' })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Money' })).toHaveCount(0);
   });
@@ -295,7 +295,7 @@ test.describe('Big Day follows the calendar', () => {
     );
     await page.goto('/app/checkin');
   };
-  const scanner = (page: Page) => page.getByRole('heading', { name: 'Guest Check-in' });
+  const scanner = (page: Page) => page.getByRole('group', { name: 'Scan or search' });
 
   test('before the day it opens on Get ready, with check-in one tap away', async ({ page }) => {
     await withDate(page, 30);
@@ -303,8 +303,8 @@ test.describe('Big Day follows the calendar', () => {
     await expect(page.getByText(/(29|30) days to go/)).toBeVisible();
     await expect(page.getByRole('checkbox', { name: 'Order cake' })).toBeVisible();
     await expect(scanner(page)).toHaveCount(0);
-    await expect(page.getByRole('link', { name: /Your helpers/ })).toBeVisible();
-    await page.getByRole('button', { name: 'Check-in', exact: true }).click();
+    await expect(page.getByRole('link', { name: /Manage helpers/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Start live check-in' }).click();
     await expect(scanner(page)).toBeVisible();
     // The choice is in the URL, so a refresh at the door stays on the scanner.
     await page.reload();
@@ -314,6 +314,7 @@ test.describe('Big Day follows the calendar', () => {
   test('on the day it opens on check-in', async ({ page }) => {
     await withDate(page, 0);
     await expect(scanner(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
     await page.getByRole('button', { name: 'Get ready' }).click();
     await expect(page.getByRole('checkbox', { name: 'Order cake' })).toBeVisible();
   });

@@ -1,45 +1,51 @@
-import { Component, useEffect, useMemo, useRef, useState, type ReactNode, type ErrorInfo } from "react";
-import { useCheckInScanApi, useForceCheckInApi, useQrListApi, useUndoCheckInApi } from "../../../api/hooks/useQrApi";
-import { useGuestsApi } from "../../../api/hooks/useGuestsApi";
-import type { CheckInResult } from "../../../types/qr";
-import { CHECK_IN_ERROR_MESSAGES, mapCheckInError, type CheckInErrorKind } from "../../../utils/checkInErrors";
-import { Button } from "../../atoms/Button";
-import { QrcodeIcon, UserGroupIcon, SparklesIcon } from "@heroicons/react/solid";
+import { Component, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type ErrorInfo } from "react";
+import { useSearchParams } from "react-router";
 import { useEventContext } from "../../../context/EventContext";
 import { useAuth } from "../../../api/hooks/useAuth";
 import { PageLoader } from "../../atoms/PageLoader";
 import { NoEventsState } from "../../molecules/NoEventsState";
-import { PracticeCheckInModal } from "../../molecules/PracticeCheckInModal";
 import { isDemoActive, DemoGate } from "../../../demo";
-import toast from "react-hot-toast";
+import { CHECK_IN_ERROR_MESSAGES, mapCheckInError } from "../../../utils/checkInErrors";
+import { formatEventDate } from "../../../utils/eventUtils";
+import { StudioButton, StudioChoice, StudioDialog, StudioTag } from "../../studio/Studio";
+import { useDoorData, type DoorGuest } from "./useDoorData";
+import { useQrScanner } from "./useQrScanner";
+import { PracticeCodes } from "./PracticeCodes";
 
 // Backend role id for a Crew (Staff) login.
 const CREW_ROLE = 6;
-// Once-per-session flag so crew get nudged to practise right after they log in,
-// without re-popping the modal on every navigation back to Check-in.
+// Once-per-session flag: crew get the Practice or Start choice right after they log in,
+// not on every navigation back to Check-in.
 const CREW_PRACTICE_SEEN_KEY = "bigdays.practiceCheckIn.crewSeen";
+// Past this the answer is treated as unknown, so one hung request cannot stall the queue at the door.
+const ANSWER_TIMEOUT_MS = 15_000;
+// A good result covers the camera this long, then shrinks to a strip so the next code can be aimed.
+const CARD_MS = 3000;
 
-type ScanState =
-  | { status: "idle" }
-  | { status: "loading" }
-  | { status: "success"; result: CheckInResult; at: number }
-  | { status: "error"; code: CheckInErrorKind; at: number };
+type OutcomeKind = "in" | "already" | "undone" | "notfound" | "wrongevent" | "refused" | "undorefused" | "unconfirmed";
 
-interface RecentScan {
-  id: string;
-  guestName: string;
-  noOfPax: number;
-  at: number;
-  token: string;
-  /** The event this check-in was made in: Undo is only offered for the event on screen. */
-  eventId: string;
+interface Subject {
+  token?: string;
+  guestId?: string;
+  name?: string;
+  pax?: number;
 }
 
-const sameGuid = (a?: string | null, b?: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+interface Outcome extends Subject {
+  kind: OutcomeKind;
+  message?: string;
+}
 
-// One error mapping for scan and manual check-in (src/utils/checkInErrors.ts).
-const errorMessages = CHECK_IN_ERROR_MESSAGES;
-const mapError = mapCheckInError;
+const TITLES: Record<OutcomeKind, string> = {
+  in: "✓ Checked in",
+  already: "Already checked in",
+  undone: "Check-in undone",
+  notfound: "Not found",
+  wrongevent: "Wrong event",
+  refused: "Not checked in",
+  undorefused: "Not undone",
+  unconfirmed: "Not confirmed",
+};
 
 function beep(frequency: number, duration = 120) {
   try {
@@ -64,9 +70,57 @@ function vibrate(pattern: number | number[]) {
   }
 }
 
-function formatTime(ts: number) {
-  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function formatArrival(value: string) {
+  // The API stores UTC and sends it without a zone.
+  const at = new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(value) ? value : `${value}Z`);
+  return at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
+
+function classify(err: unknown, practice: boolean): { kind: OutcomeKind; message?: string } {
+  const code = mapCheckInError(err);
+  const status = (err as { response?: { status?: number } })?.response?.status;
+  switch (code) {
+    case "ALREADY_CHECKED_IN":
+      return { kind: "already" };
+    case "TOKEN_NOT_FOUND":
+      return {
+        kind: "notfound",
+        message: practice
+          ? "That is not a demo QR. Real guest QRs are not checked in during practice."
+          : `${CHECK_IN_ERROR_MESSAGES[code]}. Check the invitation or search by name.`,
+      };
+    case "WRONG_EVENT":
+    case "NOT_ALLOWED":
+      return { kind: "wrongevent", message: CHECK_IN_ERROR_MESSAGES[code] };
+    case "UNKNOWN":
+      return {
+        kind: "unconfirmed",
+        message: !status
+          ? "No answer from the server. Do not count them in yet. Check the signal, then search the name to see if it saved."
+          : status >= 500
+            ? "The server had a problem. Do not count them in yet. Search the name to see if it saved, or use the printed sheet."
+            : `${CHECK_IN_ERROR_MESSAGES[code]}. Do not count them in yet.`,
+      };
+    default:
+      return { kind: "refused", message: CHECK_IN_ERROR_MESSAGES[code] };
+  }
+}
+
+function withTimeout<T>(request: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("No answer")), ANSWER_TIMEOUT_MS);
+    request.then(resolve, reject).finally(() => window.clearTimeout(timer));
+  });
+}
+
+const subscribeOnline = (onChange: () => void) => {
+  window.addEventListener("online", onChange);
+  window.addEventListener("offline", onChange);
+  return () => {
+    window.removeEventListener("online", onChange);
+    window.removeEventListener("offline", onChange);
+  };
+};
 
 class CameraErrorBoundary extends Component<
   { children: ReactNode; onReset: () => void },
@@ -78,12 +132,11 @@ class CameraErrorBoundary extends Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="rounded-xl bg-red-50 dark:bg-red-900/20 border-2 border-red-400 dark:border-red-600 p-6 text-center">
-          <p className="text-4xl mb-2">📷</p>
-          <p className="text-lg font-semibold text-red-800 dark:text-red-300 mb-4">Camera encountered an error</p>
-          <Button variant="secondary" onClick={() => { this.setState({ hasError: false }); this.props.onReset(); }}>
+        <div className="st-panel st-empty">
+          <h2 className="st-h2">Camera encountered an error</h2>
+          <StudioButton tone="primary" className="st-btn-big mt-3" onClick={() => { this.setState({ hasError: false }); this.props.onReset(); }}>
             Restart Camera
-          </Button>
+          </StudioButton>
         </div>
       );
     }
@@ -91,544 +144,480 @@ class CameraErrorBoundary extends Component<
   }
 }
 
-export default function CheckInPage() {
+/** `menu` is the couple-mode way to the rest of Big Day. */
+export default function CheckInPage({ menu }: { menu?: ReactNode }) {
   const { eventId, eventsLoading } = useEventContext();
+  const [params, setParams] = useSearchParams();
   if (eventsLoading) return <PageLoader message="Loading..." />;
   if (!eventId) return <NoEventsState title="No Event Selected" message="Select or create an event to start checking in guests." />;
-  // One check-in session per event. The event switcher does not leave this route, so keying on the event
-  // throws away everything that belongs to the previous one (recent check-ins and their Undo buttons,
-  // messages, timers, the camera) instead of carrying it into the next event.
-  return <CheckInSession key={eventId} eventId={eventId} />;
+  const practice = params.has("practice") && !isDemoActive();
+  const setPractice = (on: boolean) =>
+    setParams((p) => { if (on) p.set("practice", "1"); else p.delete("practice"); return p; }, { replace: true });
+  // One check-in session per event, and per practice or live. The event switcher does not leave this
+  // route, so keying throws away everything that belongs to the previous one (results, Undo buttons,
+  // the camera) instead of carrying it over.
+  return <CheckInSession key={`${eventId}:${practice}`} eventId={eventId} practice={practice} setPractice={setPractice} menu={menu} />;
 }
 
-function CheckInSession({ eventId }: { eventId: string }) {
+function CheckInSession({ eventId, practice, setPractice, menu }: {
+  eventId: string;
+  practice: boolean;
+  setPractice: (on: boolean) => void;
+  menu?: ReactNode;
+}) {
   const { userRole } = useAuth();
-  const scannerRef = useRef<{ stop: () => Promise<void> } | null>(null);
-  const [scanState, setScanState] = useState<ScanState>({ status: "idle" });
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [cameraActive, setCameraActive] = useState(false);
-  const [recentScans, setRecentScans] = useState<RecentScan[]>([]);
-  const [query, setQuery] = useState("");
-  const [manualError, setManualError] = useState<string | null>(null);
-  const [submittingGuestId, setSubmittingGuestId] = useState<string | null>(null);
-  const [forceGuestId, setForceGuestId] = useState<string | null>(null);
-  const [undoGuestId, setUndoGuestId] = useState<string | null>(null);
-  const [undoRecentId, setUndoRecentId] = useState<string | null>(null);
-  const [practiceOpen, setPracticeOpen] = useState(false);
-
+  const { event } = useEventContext();
+  const isCrew = userRole === CREW_ROLE;
   /*
    * Check-in is the one section the demo shows but does not let you run.
    *
-   * Every way in is closed: the camera, manual check-in, the force-a-pass
-   * fallback, and undo. Practice goes too — it is a self-contained sandbox that
-   * would work perfectly well signed out, so this is a product decision rather
-   * than a technical boundary: scanning guests in is the thing worth having an
-   * account for, and a visitor who can rehearse it has less reason to make one.
+   * Every way in is closed: the camera, manual check-in, the check-in without a
+   * QR, and undo. Practice goes too: it is a self-contained sandbox that would
+   * work perfectly well signed out, so this is a product decision rather than a
+   * technical boundary. Scanning guests in is the thing worth having an account
+   * for, and a visitor who can rehearse it has less reason to make one.
    *
    * They all raise the SAME gate. One boundary explained once reads as a rule;
    * four separate walls read as a maze.
-   *
-   * The page itself stays visible — the stats, the guest list and the crew are
-   * all seeded — so the visitor can see what the night looks like without
-   * running it. /Qr/ListByEvent returns nothing in the demo, so every row falls
-   * to the "No QR · Force" branch; that button is gated with the rest.
    */
   const demo = isDemoActive();
-  const [checkInGate, setCheckInGate] = useState(false);
+  const [gate, setGate] = useState(false);
 
-  const checkIn = useCheckInScanApi(eventId);
-  const forceCheckIn = useForceCheckInApi(eventId);
-  const undoCheckIn = useUndoCheckInApi();
-  const { data: qrTokens = [] } = useQrListApi(eventId);
-  const { data: guests = [], isLoading: guestsLoading } = useGuestsApi(eventId);
+  const door = useDoorData(eventId, practice);
+  const connected = useSyncExternalStore(subscribeOnline, () => navigator.onLine);
+  const offline = !practice && !connected;
+
+  const [choseStart, setChoseStart] = useState(() => {
+    try { return !!sessionStorage.getItem(CREW_PRACTICE_SEEN_KEY); } catch { return false; }
+  });
+  const firstRun = isCrew && !practice && !choseStart;
+
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [cameraStopped, setCameraStopped] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmGuest, setConfirmGuest] = useState<DoorGuest | null>(null);
+  const [offlineNotice, setOfflineNotice] = useState(false);
+  const busyRef = useRef(false);
+  const stageRef = useRef<HTMLElement>(null);
 
   // A request started in this session can answer after the user switched event (this session is then
-  // unmounted). Its answer must not show up anywhere: no state, toast, beep or Recent row. The cache
-  // refresh for the event it was sent for still runs (it lives in the mutation hooks).
+  // unmounted). Its answer must not show up or make a sound. The cache refresh for the event it was
+  // sent for still runs (it lives in the mutation hooks).
   const alive = useRef(true);
-  // This session's own toasts (a guest's name): cleared when it ends, so none lingers on the next event.
-  const toasts = useRef(new Set<string>());
   useEffect(() => {
     alive.current = true;
-    const own = toasts.current;
-    return () => {
-      alive.current = false;
-      own.forEach((id) => toast.dismiss(id));
-      own.clear();
-    };
+    return () => { alive.current = false; };
   }, []);
 
-  const isProcessing = useRef(false);
-  const resetTimer = useRef<number | null>(null);
-  const checkInRef = useRef(checkIn.mutateAsync.bind(checkIn));
-  useEffect(() => { checkInRef.current = checkIn.mutateAsync.bind(checkIn); });
+  const tokenOfGuest = new Map(door.tokens.map((t) => [t.guestId, t]));
 
-  // Crew land straight on Check-in after logging in, so nudge them to rehearse on
-  // the practice sandbox once per session so they're confident before real
-  // guests arrive. They can reopen it anytime via the Practice button.
-  useEffect(() => {
-    if (userRole !== CREW_ROLE) return;
-    try {
-      if (sessionStorage.getItem(CREW_PRACTICE_SEEN_KEY)) return;
-      sessionStorage.setItem(CREW_PRACTICE_SEEN_KEY, "1");
-    } catch { /* sessionStorage unavailable, still show the nudge */ }
-    setPracticeOpen(true);
-  }, [userRole]);
-
-  const tokenByGuestId = useMemo(() => {
-    const m = new Map<string, (typeof qrTokens)[number]>();
-    for (const t of qrTokens) m.set(t.guestId, t);
-    return m;
-  }, [qrTokens]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = q
-      ? guests.filter((g) => {
-          const name = (g.name ?? "").toLowerCase();
-          const phone = (g.phoneNo ?? "").toLowerCase();
-          return name.includes(q) || phone.includes(q);
-        })
-      : guests;
-    return [...list]
-      .sort((a, b) => {
-        const aIn = tokenByGuestId.get(a.id)?.checkedInAt != null ? 1 : 0;
-        const bIn = tokenByGuestId.get(b.id)?.checkedInAt != null ? 1 : 0;
-        return aIn - bIn;
-      })
-      .slice(0, 25);
-  }, [guests, query, tokenByGuestId]);
-
-  // Counted against the CURRENT guest list. A guest who checked in and was later
-  // removed (declined, pax 0) keeps their check-in history on the token, but no
-  // longer counts toward checked-in groups or pax.
-  const stats = useMemo(() => {
-    const active = guests.filter((g) => !g.isDeleted);
-    const totalGuests = active.length;
-    const totalPax = active.reduce((s, g) => s + (g.pax ?? 1), 0);
-    const checkedInGuestIds = new Set(qrTokens.filter((t) => t.checkedInAt !== null).map((t) => t.guestId));
-    const checkedInActive = active.filter((g) => checkedInGuestIds.has(g.id));
-    const checkedInPax = checkedInActive.reduce((s, g) => s + (g.pax ?? 1), 0);
-    return { totalGuests, totalPax, checkedInGuests: checkedInActive.length, checkedInPax };
-  }, [guests, qrTokens]);
-
-  useEffect(() => {
-    if (!cameraActive) return;
-    setCameraError(null);
-    let scanner: { stop: () => Promise<void> } | null = null;
-    // Set by the cleanup. The scanner library loads asynchronously: if this session ended first, the
-    // camera must not be started at all (it would keep running with nothing left to stop it).
-    let cancelled = false;
-
-    import("html5-qrcode").then(({ Html5Qrcode }) => {
-      if (cancelled) return;
-      let instance: InstanceType<typeof Html5Qrcode>;
+  /** The one way anything is sent: one request at a time, and "done" only on a confirmed answer. */
+  function act(action: "in" | "undone", subject: Subject, send: () => Promise<{ guestName?: string; noOfPax?: number; token?: string } | void>) {
+    if (busyRef.current) return false;
+    if (!practice && !navigator.onLine) { setOfflineNotice(true); return false; }
+    busyRef.current = true;
+    setBusy(true);
+    setSearching(false);
+    setQuery("");
+    stageRef.current?.scrollIntoView({ block: "nearest" });
+    void (async () => {
       try {
-        instance = new Html5Qrcode("qr-reader");
-      } catch {
-        setCameraError("Could not initialize camera scanner.");
-        setCameraActive(false);
-        return;
-      }
-      scanner = instance;
-      scannerRef.current = instance;
-
-      instance
-        .start(
-          { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 250, height: 250 } },
-          async (decodedText: string) => {
-            if (cancelled || isProcessing.current) return;
-            isProcessing.current = true;
-            setScanState({ status: "loading" });
-            try {
-              const result = await checkInRef.current(decodedText);
-              if (!alive.current) return;
-              const at = Date.now();
-              setScanState({ status: "success", result, at });
-              setRecentScans((prev) => [
-                { id: `${at}-${decodedText}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: decodedText, eventId },
-                ...prev,
-              ].slice(0, 10));
-              beep(880, 150);
-              vibrate(80);
-              resetTimer.current = window.setTimeout(() => {
-                setScanState({ status: "idle" });
-                isProcessing.current = false;
-              }, 2000);
-            } catch (err: unknown) {
-              if (!alive.current) return;
-              setScanState({ status: "error", code: mapError(err), at: Date.now() });
-              beep(220, 200);
-              vibrate([80, 60, 80]);
-              resetTimer.current = window.setTimeout(() => {
-                setScanState({ status: "idle" });
-                isProcessing.current = false;
-              }, 1200);
-            }
-          },
-          () => {}
-        )
-        .then(() => {
-          // Ended while the camera was starting: stop it now.
-          if (cancelled) { try { instance.stop().catch(() => {}); } catch { /* ignore */ } }
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return;
-          const msg = (err as { message?: string })?.message ?? "";
-          setCameraError(
-            msg.includes("Permission")
-              ? "Camera permission denied. Please allow camera access and try again."
-              : "Could not start camera. Make sure you are on HTTPS and camera is not in use."
-          );
-          setCameraActive(false);
+        const result = await withTimeout(send());
+        if (!alive.current) return;
+        setOutcome({
+          ...subject,
+          kind: action,
+          token: result?.token ?? subject.token,
+          name: result?.guestName || subject.name,
+          pax: result?.noOfPax || subject.pax,
         });
-    }).catch(() => {
-      if (cancelled) return;
-      setCameraError("Could not load camera scanner. Please try again.");
-      setCameraActive(false);
-    });
-
-    return () => {
-      cancelled = true;
-      if (scanner) { try { scanner.stop().catch(() => {}); } catch { /* ignore */ } }
-      if (resetTimer.current) { window.clearTimeout(resetTimer.current); resetTimer.current = null; }
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameraActive, eventId]);
-
-  function handleStopCamera() {
-    setCameraActive(false);
-    setScanState({ status: "idle" });
-    isProcessing.current = false;
+        if (action === "in") { beep(880, 150); vibrate(80); }
+      } catch (err) {
+        if (!alive.current) return;
+        let failure = classify(err, practice);
+        if (action === "undone") {
+          const code = (err as { response?: { data?: { errorCode?: string } } })?.response?.data?.errorCode;
+          failure = code === "NOT_CHECKED_IN"
+            ? { kind: "undone", message: "This check-in was already undone. They are not checked in." }
+            : failure.kind === "unconfirmed"
+              ? { kind: "unconfirmed", message: "The undo was not confirmed. Search the name to see if they are still checked in." }
+              : { kind: "undorefused", message: "The undo was refused. Search the name to see if they are checked in." };
+        }
+        setOutcome({ ...subject, ...failure });
+        // The list may be behind (another phone got there first, or our request did save).
+        if (action === "undone" || failure.kind === "already" || failure.kind === "unconfirmed") door.refresh();
+        beep(220, 200);
+        vibrate([80, 60, 80]);
+      } finally {
+        busyRef.current = false;
+        if (alive.current) setBusy(false);
+      }
+    })();
+    return true;
   }
 
-  async function handleManualCheckIn(guestId: string) {
-    setManualError(null);
-    const tokenRec = tokenByGuestId.get(guestId);
-    if (!tokenRec) { setManualError("No QR token for this guest."); return; }
-    setSubmittingGuestId(guestId);
-    try {
-      const result = await checkIn.mutateAsync(tokenRec.token);
-      if (!alive.current) return;
-      const at = Date.now();
-      setRecentScans((prev) => [
-        { id: `${at}-${guestId}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: tokenRec.token, eventId },
-        ...prev,
-      ].slice(0, 10));
-      beep(880, 150);
-      vibrate(80);
-      toasts.current.add(toast.success(`${result.guestName} · ${result.noOfPax} pax checked in`));
-    } catch (err) {
-      if (!alive.current) return;
-      setManualError(errorMessages[mapError(err)]);
-    } finally {
-      if (alive.current) setSubmittingGuestId(null);
+  const checkInToken = (token: string, guestId = door.tokens.find((t) => t.token === token)?.guestId) =>
+    act("in", { token, guestId }, () => door.checkIn(token));
+  const undo = (token: string, guestId?: string) =>
+    demo ? setGate(true) : act("undone", { token, guestId }, () => door.undo(token));
+  const checkInGuest = (guest: DoorGuest) => {
+    if (demo) return setGate(true);
+    const token = tokenOfGuest.get(guest.id)?.token;
+    if (token) checkInToken(token, guest.id);
+    else setConfirmGuest(guest);
+  };
+  const confirmWithoutQr = () => {
+    const guest = confirmGuest;
+    if (!guest) return;
+    setConfirmGuest(null);
+    act("in", { guestId: guest.id, name: guest.name, pax: guest.pax }, () => door.force(guest.id));
+  };
+
+  const cameraWanted = !demo && !firstRun && !searching && !offline && !cameraStopped;
+  const scanner = useQrScanner(cameraWanted, (code) => checkInToken(code));
+  const cameraOn = cameraWanted && !scanner.error;
+
+  const [shrunk, setShrunk] = useState<Outcome | null>(null);
+  useEffect(() => {
+    if (outcome?.kind !== "in" && outcome?.kind !== "undone") return;
+    const timer = window.setTimeout(() => setShrunk(outcome), CARD_MS);
+    return () => window.clearTimeout(timer);
+  }, [outcome]);
+  const asStrip = !!outcome && shrunk === outcome && cameraOn && !busy;
+
+  const startCamera = () => {
+    if (demo) return setGate(true);
+    scanner.clearError();
+    setCameraStopped(false);
+  };
+  const showSearch = (on: boolean) => {
+    if (on && offline) return setOfflineNotice(true);
+    if (!on) {
+      scanner.clearError();
+      setCameraStopped(false);
     }
+    setSearching(on);
+  };
+  const retry = () => {
+    scanner.forget();
+    setOutcome(null);
+    startCamera();
+  };
+
+  const start = (withPractice: boolean) => {
+    try { sessionStorage.setItem(CREW_PRACTICE_SEEN_KEY, "1"); } catch { /* sessionStorage unavailable */ }
+    setChoseStart(true);
+    if (withPractice) setPractice(true);
+  };
+
+  // Counted against the CURRENT guest list. A guest who checked in and was later removed (declined,
+  // pax 0) keeps their check-in history on the token, but no longer counts.
+  const active = door.guests.filter((g) => !g.isDeleted);
+  const arrivals = active
+    .flatMap((guest) => {
+      const token = tokenOfGuest.get(guest.id);
+      return token?.checkedInAt ? [{ guest, token: token.token, at: token.checkedInAt }] : [];
+    })
+    .sort((a, b) => b.at.localeCompare(a.at));
+  const sumPax = (list: DoorGuest[]) => list.reduce((s, g) => s + g.pax, 0);
+  const totalPax = sumPax(active);
+  const arrivedPax = sumPax(arrivals.map((a) => a.guest));
+
+  const q = query.trim().toLowerCase();
+  const matches = door.guests
+    .filter((g) => !q || g.name.toLowerCase().includes(q) || (g.phoneNo ?? "").toLowerCase().includes(q))
+    .sort((a, b) => Number(!!tokenOfGuest.get(a.id)?.checkedInAt) - Number(!!tokenOfGuest.get(b.id)?.checkedInAt));
+
+  const describe = (guest: DoorGuest) => [`${guest.pax} pax`, door.tableOf(guest)].filter(Boolean).join(" · ");
+
+  // The result on screen, filled in from the latest lists.
+  const resultToken = outcome?.token ? door.tokens.find((t) => t.token === outcome.token) : undefined;
+  const resultGuest = door.guests.find((g) => g.id === (outcome?.guestId ?? resultToken?.guestId));
+  const resultName = outcome?.name ?? resultGuest?.name;
+  const resultPax = outcome?.pax ?? resultGuest?.pax;
+  const resultDetail = [resultPax && `${resultPax} pax`, resultGuest && door.tableOf(resultGuest)].filter(Boolean).join(" · ");
+  const arrivedAt = (outcome?.kind === "in" || outcome?.kind === "already") && resultToken?.checkedInAt
+    ? formatArrival(resultToken.checkedInAt)
+    : null;
+  const announcement = busy
+    ? "Checking"
+    : outcome
+      ? [TITLES[outcome.kind].replace("✓ ", ""), resultName, resultDetail, outcome.message].filter(Boolean).join(". ")
+      : "";
+
+  const header = (
+    <div data-tour="checkin-header" className="st-between flex-nowrap!">
+      <div className="st-grow">
+        <span className="st-cap">{practice ? "Practice · No live changes" : event?.date ? formatEventDate(event.date) : null}</span>
+        <h1 className="st-h1">{event?.title || "Check-in"}</h1>
+      </div>
+      {isCrew ? <StudioTag tone="quiet">Crew</StudioTag> : menu}
+    </div>
+  );
+
+  if (firstRun) {
+    return (
+      <div className="studio st-page max-w-[980px]!">
+        {header}
+        <div className="st-panel st-pad st-stack">
+          <h2 className="st-h2">Welcome to check-in</h2>
+          <p>Scan a QR code or look up a name. Check the party size before welcoming everyone in.</p>
+          <StudioButton tone="primary" className="st-btn-big" onClick={() => start(false)}>Start live check-in</StudioButton>
+          <StudioButton className="st-btn-big" onClick={() => start(true)}>Practice</StudioButton>
+          <small className="st-sub">Practice uses a separate list and leaves arrivals unchanged.</small>
+        </div>
+      </div>
+    );
   }
 
-  async function handleForceCheckIn(guestId: string) {
-    setManualError(null);
-    setForceGuestId(guestId);
-    try {
-      const result = await forceCheckIn.mutateAsync(guestId);
-      if (!alive.current) return;
-      const at = Date.now();
-      setRecentScans((prev) => [
-        { id: `${at}-${guestId}`, guestName: result.guestName, noOfPax: result.noOfPax, at, token: result.token, eventId },
-        ...prev,
-      ].slice(0, 10));
-      beep(880, 150);
-      vibrate(80);
-      toasts.current.add(toast.success(`${result.guestName} · ${result.noOfPax} pax checked in`));
-    } catch {
-      if (!alive.current) return;
-      setManualError("Force check-in failed, try again.");
-    } finally {
-      if (alive.current) setForceGuestId(null);
-    }
-  }
+  const loadState = door.failed ? (
+    <div className="st-pad" role="alert">
+      <p>Could not load the guest list. Check the signal, then try again.</p>
+      <StudioButton className="st-btn-big mt-3" onClick={door.refresh}>Try again</StudioButton>
+    </div>
+  ) : door.loading ? (
+    <p className="st-pad st-sub" role="status">Loading guests…</p>
+  ) : null;
 
-  async function handleUndoGuest(guestId: string) {
-    const tokenRec = tokenByGuestId.get(guestId);
-    if (!tokenRec) return;
-    setUndoGuestId(guestId);
-    try {
-      await undoCheckIn.mutateAsync({ token: tokenRec.token, eventId });
-    } catch { /* silently ignore */ } finally {
-      if (alive.current) setUndoGuestId(null);
-    }
-  }
+  // An unknown outcome stays readable even after the signal is gone.
+  const showOffline = offline && outcome?.kind !== "unconfirmed";
 
-  async function handleUndoRecent(scan: RecentScan) {
-    // A row from another event is never undone from here (it cannot normally exist: the session is per
-    // event). Drop it instead of sending anything.
-    if (!sameGuid(scan.eventId, eventId)) {
-      setRecentScans((prev) => prev.filter((s) => s.id !== scan.id));
-      return;
-    }
-    setUndoRecentId(scan.id);
-    try {
-      await undoCheckIn.mutateAsync({ token: scan.token, eventId: scan.eventId });
-      if (!alive.current) return;
-      setRecentScans((prev) => prev.filter((s) => s.id !== scan.id));
-    } catch { /* silently ignore */ } finally {
-      if (alive.current) setUndoRecentId(null);
-    }
-  }
+  const resultAction = outcome?.token && (outcome.kind === "in" || outcome.kind === "already") ? (
+    <StudioButton className="st-btn-big" onClick={() => undo(outcome.token!, outcome.guestId)}>Undo</StudioButton>
+  ) : outcome?.token && outcome.kind === "undone" ? (
+    <StudioButton tone="primary" className="st-btn-big" onClick={() => checkInToken(outcome.token!, outcome.guestId)}>Check in</StudioButton>
+  ) : null;
+
+  const camera = (
+    <div className="relative grid min-h-[312px] place-items-center overflow-hidden rounded-[18px] bg-[linear-gradient(125deg,#302f29,#4f5045_55%,#22281f)] text-center text-white lg:min-h-[360px]">
+      {cameraOn && <div id="qr-reader" className="w-full self-center" />}
+      <div data-testid="scan-result" className={`absolute inset-0 grid overflow-y-auto p-3 ${!busy && !outcome && !showOffline && cameraOn ? "pointer-events-none" : ""}`}>
+        <div className={asStrip && !showOffline ? "flex w-full flex-col gap-2" : "m-auto w-full"}>
+          {showOffline ? (
+            <Card title="Offline">
+              <p>Reconnect before checking anyone in. No changes will be saved.</p>
+              <StudioButton tone="primary" className="st-btn-big" onClick={() => window.dispatchEvent(new Event(navigator.onLine ? "online" : "offline"))}>Try again</StudioButton>
+            </Card>
+          ) : busy ? (
+            <Card><p className="motion-safe:animate-pulse">Checking…</p></Card>
+          ) : outcome && asStrip ? (
+            <>
+              <div className="grid flex-1 place-items-center">
+                <div className="aspect-square h-[172px] rounded-[22px] border-2 border-white/60" />
+              </div>
+              <div className="flex items-center gap-3 rounded-xl bg-white p-2.5 text-left text-[var(--st-ink)]">
+                <span className="min-w-0 flex-1">
+                  <b className="line-clamp-2 [overflow-wrap:anywhere]">{resultName}</b>
+                  <small className="st-small">{[TITLES[outcome.kind], resultDetail].filter(Boolean).join(" · ")}</small>
+                </span>
+                {resultAction}
+              </div>
+            </>
+          ) : outcome ? (
+            <Card>
+              <div className="*:block *:text-base!"><StudioTag tone={outcome.kind === "in" ? undefined : "warn"}>{TITLES[outcome.kind]}</StudioTag></div>
+              {resultName && <strong className="text-2xl leading-tight [overflow-wrap:anywhere]">{resultName}</strong>}
+              {resultDetail && <b>{resultDetail}</b>}
+              {arrivedAt && <span>Checked in at {arrivedAt}</span>}
+              {outcome.message && <p>{outcome.message}</p>}
+              {resultAction}
+              {(outcome.kind === "notfound" || outcome.kind === "unconfirmed" || outcome.kind === "refused" || outcome.kind === "undorefused") && (
+                <StudioButton tone="primary" className="st-btn-big" onClick={() => showSearch(true)}>Search by name</StudioButton>
+              )}
+              {outcome.kind === "unconfirmed" && <StudioButton className="st-btn-big" onClick={retry}>Scan again</StudioButton>}
+              {cameraOn && outcome.kind !== "in" && outcome.kind !== "undone" && outcome.kind !== "unconfirmed" && (
+                <StudioButton onClick={() => setOutcome(null)}>Dismiss</StudioButton>
+              )}
+              {cameraOn ? (
+                <small className="st-sub">{scanner.running ? "Ready for the next scan" : "Starting camera…"}</small>
+              ) : !demo && (
+                <>
+                  <small className="st-sub">The camera is off.</small>
+                  <StudioButton onClick={startCamera}>Start Camera</StudioButton>
+                </>
+              )}
+            </Card>
+          ) : scanner.error ? (
+            <Card title={scanner.error === "blocked" ? "Camera blocked" : "Camera not working"}>
+              <p>
+                {scanner.error === "blocked"
+                  ? "Allow camera access in your browser, or search for the guest by name."
+                  : "Could not start the camera. Make sure no other app is using it, or search for the guest by name."}
+              </p>
+              <StudioButton tone="primary" className="st-btn-big" onClick={startCamera}>Try again</StudioButton>
+              <StudioButton className="st-btn-big" onClick={() => showSearch(true)}>Search by name</StudioButton>
+            </Card>
+          ) : !cameraOn ? (
+            <Card title="Camera off">
+              <p>Tap Start Camera to begin, or search for the guest by name.</p>
+              <StudioButton tone="primary" className="st-btn-big" onClick={startCamera}>Start Camera</StudioButton>
+            </Card>
+          ) : (
+            <div>
+              <div className="mx-auto mb-3 aspect-square h-[185px] rounded-[22px] border-2 border-white/60 bg-[linear-gradient(transparent_49%,#efb08a_50%,transparent_51%)]" />
+              <b className="block drop-shadow">{scanner.running ? "Ready to scan" : "Starting camera…"}</b>
+              <span className="drop-shadow">Centre the QR code inside the square.</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-8 flex flex-col gap-6">
-      <div data-tour="checkin-header" className="flex items-start justify-between gap-3">
+    <div className="studio st-page max-w-[980px]!">
+      {header}
+      <p className="sr-only" role="status" aria-live="assertive">{announcement}</p>
+
+      <div data-tour="checkin-stats" data-testid="checkin-stats" className="st-panel st-row">
         <div>
-          <h1 className="text-3xl font-display font-semibold text-primary">Guest Check-in</h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Scan QR codes or manually check in guests</p>
+          <b className="block">{door.loading || door.failed ? "–" : `${arrivals.length} / ${active.length}`} parties</b>
+          <small className="st-small">{door.loading || door.failed ? "–" : `${arrivedPax} / ${totalPax}`} pax in</small>
         </div>
+        <div>
+          <b className="block">{door.loading || door.failed ? "–" : active.length - arrivals.length} parties left</b>
+          <small className="st-small">{door.loading || door.failed ? "–" : totalPax - arrivedPax} pax left</small>
+        </div>
+        {/* No Practice in the demo: it would work signed out, and that is the product decision above. */}
         {!demo && (
-          <Button
-            data-tour="checkin-practice"
-            variant="secondary"
-            className="flex-shrink-0 gap-1.5 whitespace-nowrap"
-            onClick={() => setPracticeOpen(true)}
-          >
-            <SparklesIcon className="h-4 w-4" />
-            Practice
-          </Button>
+          <StudioButton tone={practice ? undefined : "plain"} data-tour="checkin-practice" onClick={() => setPractice(!practice)}>
+            {practice ? "End practice" : "Practice"}
+          </StudioButton>
         )}
       </div>
 
-      {/* Stats */}
-      <div data-tour="checkin-stats" className="grid grid-cols-2 gap-3">
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-900/20 p-3">
-          <p className="text-[11px] uppercase tracking-wider font-semibold text-emerald-700 dark:text-emerald-300">Checked In</p>
-          <p className="text-2xl font-bold text-emerald-800 dark:text-emerald-200 leading-tight">
-            {stats.checkedInGuests}
-            <span className="text-sm font-medium text-emerald-700/70 dark:text-emerald-300/70"> / {stats.totalGuests}</span>
-          </p>
-          <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5">
-            {stats.checkedInPax} / {stats.totalPax} pax
-          </p>
-        </div>
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-900/20 p-3">
-          <p className="text-[11px] uppercase tracking-wider font-semibold text-amber-700 dark:text-amber-300">Remaining</p>
-          <p className="text-2xl font-bold text-amber-800 dark:text-amber-200 leading-tight">
-            {Math.max(0, stats.totalGuests - stats.checkedInGuests)}
-          </p>
-          <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 mt-0.5">
-            {Math.max(0, stats.totalPax - stats.checkedInPax)} pax
-          </p>
-        </div>
-      </div>
-
-      {/* ── Main grid: QR left, Manual right ── */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-
-        {/* QR Scanner card */}
-        <CameraErrorBoundary onReset={handleStopCamera}>
-          <div data-tour="checkin-scanner" className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 p-5 flex flex-col gap-4">
-            <div className="flex items-center gap-2 mb-1">
-              <QrcodeIcon className="h-4 w-4 text-gray-400" />
-              <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">QR Scan</h2>
-            </div>
-
-            <Button
-              variant={cameraActive ? "secondary" : "primary"}
-              onClick={() =>
-                demo
-                  ? setCheckInGate(true)
-                  : cameraActive
-                  ? handleStopCamera()
-                  : setCameraActive(true)
-              }
-            >
-              {cameraActive ? "Stop Camera" : "Start Camera"}
-            </Button>
-
-            {cameraActive && (
-              <div id="qr-reader" className="rounded-xl overflow-hidden border border-gray-200 dark:border-white/10" />
-            )}
-
-            {cameraError && (
-              <div className="rounded-xl bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-400 p-3 text-center text-yellow-800 dark:text-yellow-300 text-sm">
-                {cameraError}
-              </div>
-            )}
-
-            {scanState.status === "idle" && (
-              <div className="rounded-xl border-2 border-dashed border-gray-200 dark:border-gray-700 py-10 flex flex-col items-center gap-3 text-gray-400 dark:text-gray-500">
-                <QrcodeIcon className="h-10 w-10 text-gray-200 dark:text-gray-700" />
-                <p className="text-sm">
-                  {cameraActive ? "Point camera at a QR code" : "Tap Start Camera to begin"}
-                </p>
-              </div>
-            )}
-
-            {scanState.status === "loading" && (
-              <div className="rounded-xl bg-gray-50 dark:bg-gray-700/50 py-8 text-center text-sm text-gray-500 dark:text-gray-400 animate-pulse">
-                Validating…
-              </div>
-            )}
-
-            {scanState.status === "success" && (
-              <div className="rounded-2xl bg-green-50 dark:bg-green-900/20 border-2 border-green-400 dark:border-green-600 p-6 text-center">
-                <p className="text-5xl mb-3">✅</p>
-                <p className="text-3xl font-bold text-green-800 dark:text-green-200 leading-tight">
-                  {scanState.result.guestName}
-                </p>
-                <p className="text-base text-green-600 dark:text-green-400 mt-2 font-semibold">
-                  {scanState.result.noOfPax} {scanState.result.noOfPax === 1 ? "person" : "pax"}
-                </p>
-                <p className="text-xs text-green-500/60 dark:text-green-400/40 mt-3">Clearing in 2s…</p>
-              </div>
-            )}
-
-            {scanState.status === "error" && (
-              <div className="rounded-2xl bg-red-50 dark:bg-red-900/20 border-2 border-red-400 dark:border-red-600 p-5 text-center">
-                <p className="text-4xl mb-2">❌</p>
-                <p className="text-lg font-semibold text-red-800 dark:text-red-300">
-                  {errorMessages[scanState.code]}
-                </p>
-              </div>
-            )}
-          </div>
-        </CameraErrorBoundary>
-
-        {/* Manual card */}
-        <div data-tour="checkin-manual" className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden">
-          <div className="px-5 pt-5 pb-4 border-b border-gray-100 dark:border-gray-700/60 flex flex-col gap-3">
-            <div className="flex items-center gap-2">
-              <UserGroupIcon className="h-4 w-4 text-gray-400" />
-              <h2 className="text-sm font-semibold text-gray-700 dark:text-gray-300">Manual</h2>
-            </div>
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => { setQuery(e.target.value); setManualError(null); }}
-              placeholder="Search by name or phone…"
-              className="w-full border border-gray-200 dark:border-white/10 rounded-xl px-3 py-2.5 bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 dark:text-gray-100 placeholder:text-gray-400"
+      <div className="grid items-start gap-4 lg:grid-cols-[1.35fr_1fr] lg:gap-5">
+        <section ref={stageRef} className="st-stack" aria-label="Check guests in">
+          <div data-tour="checkin-manual">
+            <StudioChoice
+              look="big"
+              label="Scan or search"
+              options={[{ value: "scan", label: "Scan" }, { value: "search", label: "Search" }]}
+              value={searching && !offline ? "search" : "scan"}
+              onChange={(v) => showSearch(v === "search")}
             />
-            {manualError && (
-              <p className="text-xs text-red-600 dark:text-red-400">{manualError}</p>
-            )}
           </div>
 
-          <div className="max-h-[420px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5">
-            {guestsLoading && (
-              <p className="py-8 text-center text-sm text-gray-400">Loading guests…</p>
-            )}
-            {!guestsLoading && filtered.length === 0 && (
-              <p className="py-8 text-center text-sm text-gray-400">
-                {query ? "No matches found." : "No guests yet."}
-              </p>
-            )}
-            {!guestsLoading && filtered.map((g) => {
-              const tokenRec = tokenByGuestId.get(g.id);
-              const checkedIn = tokenRec?.checkedInAt != null;
-              const revoked = tokenRec?.isRevoked === true;
-              const noToken = !tokenRec;
-              const submitting = submittingGuestId === g.id;
-              const forcing = forceGuestId === g.id;
-              const undoingGuest = undoGuestId === g.id;
-              const name = g.name ?? "—";
+          {searching && !offline ? (
+            <>
+              <input
+                type="search"
+                autoFocus
+                aria-label="Search by name or phone"
+                placeholder="Search by name or phone"
+                className="st-input"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <div className="st-panel" data-testid="checkin-search">
+                {loadState ?? (matches.length === 0 ? (
+                  <p className="st-pad st-sub">{query ? "No matches found." : "No guests yet."}</p>
+                ) : matches.map((g) => {
+                  const token = tokenOfGuest.get(g.id);
+                  return (
+                    <GuestRow key={g.id} name={g.name} detail={[describe(g), g.phoneNo].filter(Boolean).join(" · ")} arrivedAt={token?.checkedInAt}
+                      tag={!token ? "No QR code" : token.isRevoked && !token.checkedInAt ? "QR revoked" : undefined}>
+                      {token?.checkedInAt ? (
+                        <StudioButton className="st-btn-big" disabled={busy} onClick={() => undo(token.token, g.id)}>Undo</StudioButton>
+                      ) : token?.isRevoked ? null : (
+                        <StudioButton tone="primary" className="st-btn-big" disabled={busy} onClick={() => checkInGuest(g)}>
+                          {token ? "Check in" : "Check in without QR"}
+                        </StudioButton>
+                      )}
+                    </GuestRow>
+                  );
+                }))}
+              </div>
+            </>
+          ) : (
+            <CameraErrorBoundary onReset={() => setCameraStopped(true)}>
+              <div data-tour="checkin-scanner">{camera}</div>
+              {cameraOn && (
+                <StudioButton tone="link" className="justify-self-center" onClick={() => setCameraStopped(true)}>Stop camera</StudioButton>
+              )}
+            </CameraErrorBoundary>
+          )}
 
-              return (
-                <div key={g.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <p className={`text-sm font-medium truncate ${checkedIn ? "text-gray-400 dark:text-gray-500" : "text-gray-800 dark:text-gray-100"}`}>
-                      {name}
-                    </p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500 truncate">
-                      {g.phoneNo || "No phone"} · {g.pax ?? 1} pax
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    {checkedIn ? (
-                      <>
-                        <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
-                          In ✓
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => demo ? setCheckInGate(true) : handleUndoGuest(g.id)}
-                          disabled={undoingGuest}
-                          className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-800/40 disabled:opacity-50 transition-colors"
-                        >
-                          {undoingGuest ? "…" : "Undo"}
-                        </button>
-                      </>
-                    ) : revoked ? (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">
-                        Revoked
-                      </span>
-                    ) : noToken ? (
-                      <button
-                        type="button"
-                        onClick={() => demo ? setCheckInGate(true) : handleForceCheckIn(g.id)}
-                        disabled={forcing}
-                        className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400 hover:bg-orange-200 dark:hover:bg-orange-800/40 disabled:opacity-50 transition-colors"
-                      >
-                        {forcing ? "Generating…" : "No QR · Force ↑"}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => demo ? setCheckInGate(true) : handleManualCheckIn(g.id)}
-                        disabled={submitting}
-                        className="text-[11px] px-2.5 py-0.5 rounded-full font-medium bg-primary/10 text-primary hover:bg-primary/20 disabled:opacity-50 transition-colors"
-                      >
-                        {submitting ? "Checking…" : "Check in"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+          {practice && (
+            <PracticeCodes
+              disabled={busy}
+              onSimulate={(token) => checkInToken(token)}
+              onReset={() => { door.reset(); setOutcome(null); }}
+            />
+          )}
+        </section>
+
+        <section className="st-stack" aria-labelledby="recent-activity">
+          <h2 id="recent-activity" className="st-h2">Recent activity</h2>
+          <div className="st-panel" data-testid="recent-activity">
+            {loadState ?? (arrivals.length === 0 ? (
+              <p className="st-pad">No arrivals yet.</p>
+            ) : arrivals.slice(0, 10).map(({ guest, token, at }) => (
+              <GuestRow key={guest.id} name={guest.name} detail={describe(guest)} arrivedAt={at}>
+                {!offline && (
+                  <StudioButton className="st-btn-big" disabled={busy} onClick={() => undo(token, guest.id)}>Undo</StudioButton>
+                )}
+              </GuestRow>
+            )))}
           </div>
-        </div>
+        </section>
       </div>
 
-      {/* Recent check-ins */}
-      {recentScans.length > 0 && (
-        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-700 p-4">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">
-            Recent: {recentScans.length}
-          </h3>
-          <ul className="divide-y divide-gray-100 dark:divide-gray-700">
-            {recentScans.map((s) => (
-              <li key={s.id} className="py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate">{s.guestName}</p>
-                  <p className="text-[11px] text-gray-400">{s.noOfPax} pax · {formatTime(s.at)}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleUndoRecent(s)}
-                  disabled={undoRecentId === s.id}
-                  className="text-[11px] px-2 py-0.5 rounded-full font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-800/40 disabled:opacity-50 transition-colors flex-shrink-0"
-                >
-                  {undoRecentId === s.id ? "Undoing…" : "Undo"}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+      {confirmGuest && (
+        <StudioDialog title="Check in without a QR code?" onClose={() => setConfirmGuest(null)}>
+          <p>
+            Confirm {confirmGuest.name} {confirmGuest.pax > 1 ? `and all ${confirmGuest.pax} people are` : "is"} here. This also creates QR passes for everyone who does not have one yet.
+          </p>
+          <div className="st-tools mt-5 justify-end">
+            <StudioButton onClick={() => setConfirmGuest(null)}>Cancel</StudioButton>
+            <StudioButton tone="primary" onClick={confirmWithoutQr}>Check in</StudioButton>
+          </div>
+        </StudioDialog>
       )}
-
-      {/* Not mounted in the demo at all. The button is hidden and the crew
-          auto-open can't fire for a visitor with no role, but the sandbox runs
-          entirely on localStorage and would work if it ever did open, so the
-          decision is made here rather than left to the two guards above. */}
-      {!demo && (
-        <PracticeCheckInModal isOpen={practiceOpen} onClose={() => setPracticeOpen(false)} />
+      {offlineNotice && (
+        <StudioDialog title="Offline" onClose={() => setOfflineNotice(false)}>
+          <p>Reconnect before searching the guest list or checking anyone in.</p>
+        </StudioDialog>
       )}
 
       <DemoGate
-        isOpen={checkInGate}
-        onClose={() => setCheckInGate(false)}
+        isOpen={gate}
+        onClose={() => setGate(false)}
         action="check guests in"
         reason="Check-in scans the passes you sent your real guests and records who actually arrived, so it runs against a real guest list rather than a sample."
         source="checkin"
       />
+    </div>
+  );
+}
+
+/** The panel that sits over the camera. */
+function Card({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <div className="grid w-full gap-2.5 rounded-[13px] bg-[#fffffc] p-4 text-[var(--st-ink)] lg:p-[22px]">
+      {title && <h2 className="st-h2">{title}</h2>}
+      {children}
+    </div>
+  );
+}
+
+function GuestRow({ name, detail, arrivedAt, tag, children }: {
+  name: string;
+  detail: string;
+  arrivedAt?: string | null;
+  tag?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="st-row" data-testid="guest-row">
+      <div className="st-grow">
+        <b className="block">{name || "Unnamed guest"}</b>
+        <small className="st-small">{detail}</small>
+        {arrivedAt ? <small className="st-small">Checked in at {formatArrival(arrivedAt)}</small> : tag && <StudioTag tone="warn">{tag}</StudioTag>}
+      </div>
+      <div className="shrink-0">{children}</div>
     </div>
   );
 }

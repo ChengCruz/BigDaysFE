@@ -47,8 +47,8 @@ async function seed(page: Page) {
       contentType: 'text/javascript',
       body: `export class Html5Qrcode {
         constructor(id) { window.__qrElement = id; }
-        async start(_cam, _cfg, onDecoded) { window.__scan = onDecoded; window.__cameraOn = true; }
-        async stop() { window.__scan = undefined; window.__cameraOn = false; }
+        async start(_cam, _cfg, onDecoded) { this.cb = onDecoded; window.__scan = onDecoded; window.__cameras = (window.__cameras || 0) + 1; }
+        async stop() { if (window.__scan === this.cb) window.__scan = undefined; window.__cameras -= 1; }
       }
       export default { Html5Qrcode };`,
     }),
@@ -136,14 +136,20 @@ async function open(page: Page) {
   await page.evaluate((g) => localStorage.setItem('eventId', g), EA);
   await page.goto('/app/checkin');
   await page.waitForLoadState('networkidle');
-  await expect(page.locator('h1:has-text("Guest Check-in")')).toBeVisible();
-  await expect(manualRow(page, 'Alpha Family')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: TITLE_A })).toBeVisible();
+  await expect(page.getByTestId('checkin-stats')).toContainText('0 / 4 pax');
   return state;
 }
 
 const manualRow = (page: Page, name: string) =>
-  page.locator('[data-tour="checkin-manual"] .px-4.py-3').filter({ hasText: name });
-const recent = (page: Page) => page.getByText(/^Recent:/);
+  page.getByTestId('checkin-search').getByTestId('guest-row').filter({ hasText: name });
+const recent = (page: Page) => page.getByTestId('recent-activity').getByTestId('guest-row');
+const result = (page: Page) => page.getByTestId('scan-result');
+const openSearch = (page: Page) => page.getByRole('button', { name: 'Search', exact: true }).click();
+async function checkIn(page: Page, name: string) {
+  await openSearch(page);
+  await manualRow(page, name).getByRole('button', { name: 'Check in' }).click();
+}
 
 async function switchTo(page: Page, title: string) {
   await page.locator('button[aria-haspopup="listbox"]').first().click();
@@ -152,17 +158,16 @@ async function switchTo(page: Page, title: string) {
 
 /** On B: nothing of A anywhere on the page. */
 async function expectNothingOfA(page: Page) {
-  await expect(manualRow(page, 'Bravo Friend')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: TITLE_B })).toBeVisible();
   await expect(page.getByText('Alpha Family')).toHaveCount(0);
   await expect(recent(page)).toHaveCount(0);
-  await expect(page.getByText(/pax checked in/)).toHaveCount(0);
-  await expect(page.getByText('Clearing in 2s')).toHaveCount(0);
+  await expect(page.getByText('✓ Checked in')).toHaveCount(0);
   await expect(page.getByText(/revoked|refused|failed/i)).toHaveCount(0);
   await expect(page.locator('[data-tour="checkin-stats"]')).toContainText('0 / 2 pax');
 }
 
+/** The camera starts by itself in Scan mode. */
 async function startCamera(page: Page) {
-  await page.getByRole('button', { name: /Start Camera/i }).click();
   await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
 }
 
@@ -171,9 +176,9 @@ test.describe('R-016: check-in is scoped to the selected event', () => {
 
   test('A manual check-in, then switch to B: no Recent row, no Undo for A, nothing sent for A', async ({ page }) => {
     const s = await open(page);
-    await manualRow(page, 'Alpha Family').getByRole('button', { name: 'Check in' }).click();
-    await expect(recent(page)).toHaveText('Recent: 1');
-    await expect(page.getByRole('listitem').filter({ hasText: 'Alpha Family' }).getByRole('button', { name: 'Undo' })).toBeVisible();
+    await checkIn(page, 'Alpha Family');
+    await expect(recent(page)).toHaveCount(1);
+    await expect(recent(page).filter({ hasText: 'Alpha Family' }).getByRole('button', { name: 'Undo' })).toBeVisible();
 
     await switchTo(page, TITLE_B);
     await expectNothingOfA(page);
@@ -181,18 +186,18 @@ test.describe('R-016: check-in is scoped to the selected event', () => {
 
     // Back to A: the check-in is on the server, shown from A's own fresh list.
     await switchTo(page, TITLE_A);
-    await expect(manualRow(page, 'Alpha Family')).toContainText('In ✓');
-    await expect(recent(page)).toHaveCount(0);
+    await expect(recent(page)).toContainText('Alpha Family');
+    await expect(result(page)).not.toContainText('Alpha Family');
     expect(s.undos).toEqual([]);
   });
 
   test("A's slow manual check-in answers after the switch to B: B shows nothing of it", async ({ page }) => {
     const s = await open(page);
     const h = holdScan(s, 'tok-a-1');
-    await manualRow(page, 'Alpha Family').getByRole('button', { name: 'Check in' }).click();
+    await checkIn(page, 'Alpha Family');
     await h.arrived;
     await switchTo(page, TITLE_B);
-    await expect(manualRow(page, 'Bravo Friend')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: TITLE_B })).toBeVisible();
 
     h.release(true);
     await expect.poll(() => s.checked.has('tok-a-1')).toBe(true);
@@ -202,16 +207,16 @@ test.describe('R-016: check-in is scoped to the selected event', () => {
 
     // A's refresh was not lost: A shows the check-in when reopened.
     await switchTo(page, TITLE_A);
-    await expect(manualRow(page, 'Alpha Family')).toContainText('In ✓');
+    await expect(recent(page)).toContainText('Alpha Family');
   });
 
   test("A's slow manual check-in fails after the switch to B: no error in B", async ({ page }) => {
     const s = await open(page);
     const h = holdScan(s, 'tok-a-1');
-    await manualRow(page, 'Alpha Family').getByRole('button', { name: 'Check in' }).click();
+    await checkIn(page, 'Alpha Family');
     await h.arrived;
     await switchTo(page, TITLE_B);
-    await expect(manualRow(page, 'Bravo Friend')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: TITLE_B })).toBeVisible();
     h.release(false);
     await page.waitForTimeout(500);
     await expectNothingOfA(page);
@@ -228,10 +233,9 @@ test.describe('R-016: check-in is scoped to the selected event', () => {
     await page.evaluate(() => { void (window as unknown as { __scan: (t: string) => Promise<void> }).__scan('tok-a-1'); });
     await h.arrived;
     await switchTo(page, TITLE_B);
-    await expect(manualRow(page, 'Bravo Friend')).toBeVisible();
-    // The old session's camera was stopped, and B did not start one.
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __cameraOn?: boolean }).__cameraOn)).toBe(false);
-    await expect(page.getByRole('button', { name: /Start Camera/i })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: TITLE_B })).toBeVisible();
+    // The old session's camera was released: only B's own one is running.
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __cameras?: number }).__cameras)).toBe(1);
 
     h.release(true);
     await expect.poll(() => s.checked.has('tok-a-1')).toBe(true);
@@ -242,14 +246,12 @@ test.describe('R-016: check-in is scoped to the selected event', () => {
     expect(s.bodies.filter((b) => b.path === 'undo')).toEqual([]);
   });
 
-  test("A's name toast is cleared on the switch, not left over B", async ({ page }) => {
+  test("A's result card is cleared on the switch, not left over B", async ({ page }) => {
     await open(page);
-    await manualRow(page, 'Alpha Family').getByRole('button', { name: 'Check in' }).click();
-    const toastA = page.getByText('Alpha Family · 4 pax checked in');
-    await expect(toastA).toBeVisible();
+    await checkIn(page, 'Alpha Family');
+    await expect(result(page)).toContainText('Alpha Family');
     await switchTo(page, TITLE_B);
-    // Well before the toast's own 2s would run out (plus its exit).
-    await expect(toastA).toHaveCount(0, { timeout: 1500 });
+    await expectNothingOfA(page);
   });
 
   test("B: scanning A's QR is refused for the wrong event, A is not checked in, nothing is added", async ({ page }) => {
@@ -261,22 +263,21 @@ test.describe('R-016: check-in is scoped to the selected event', () => {
     const listB = s.listGets[EB];
 
     await page.evaluate(() => (window as unknown as { __scan: (t: string) => Promise<void> }).__scan('tok-a-1'));
-    await expect(page.getByText(/This QR code is for another of your events/)).toBeVisible();
+    await expect(result(page).getByText(/This QR code is for another of your events/)).toBeVisible();
     expect(s.bodies).toEqual([{ path: 'scan', token: 'tok-a-1', eventGuid: EB }]);
     // Nothing written for A, nothing shown or counted for B.
     expect(s.checked.has('tok-a-1')).toBe(false);
     expect(s.scans).toEqual([]);
     await expect(recent(page)).toHaveCount(0);
-    await expect(page.getByText(/pax checked in/)).toHaveCount(0);
+    await expect(page.getByText('✓ Checked in')).toHaveCount(0);
     await expect(page.locator('[data-tour="checkin-stats"]')).toContainText('0 / 2 pax');
     await page.waitForTimeout(500);
     expect(s.listGets[EA]).toBe(listA);
     expect(s.listGets[EB]).toBe(listB);
 
     // B's own QR still checks in, for B.
-    await expect(page.getByText(/This QR code is for another of your events/)).toHaveCount(0, { timeout: 3000 });
     await page.evaluate(() => (window as unknown as { __scan: (t: string) => Promise<void> }).__scan('tok-b-1'));
-    await expect(recent(page)).toHaveText('Recent: 1');
+    await expect(recent(page)).toHaveCount(1);
     expect(s.bodies.at(-1)).toEqual({ path: 'scan', token: 'tok-b-1', eventGuid: EB });
     expect(s.checked.has('tok-b-1')).toBe(true);
     expect(s.checked.has('tok-a-1')).toBe(false);
@@ -284,15 +285,15 @@ test.describe('R-016: check-in is scoped to the selected event', () => {
 
   test("B's own check-in and Undo only touch B", async ({ page }) => {
     const s = await open(page);
-    await manualRow(page, 'Alpha Family').getByRole('button', { name: 'Check in' }).click();
-    await expect(recent(page)).toHaveText('Recent: 1');
+    await checkIn(page, 'Alpha Family');
+    await expect(recent(page)).toHaveCount(1);
     await switchTo(page, TITLE_B);
     await expectNothingOfA(page);
 
-    await manualRow(page, 'Bravo Friend').getByRole('button', { name: 'Check in' }).click();
-    await expect(recent(page)).toHaveText('Recent: 1');
+    await checkIn(page, 'Bravo Friend');
+    await expect(recent(page)).toHaveCount(1);
     const listB = s.listGets[EB];
-    await page.getByRole('listitem').filter({ hasText: 'Bravo Friend' }).getByRole('button', { name: 'Undo' }).click();
+    await recent(page).filter({ hasText: 'Bravo Friend' }).getByRole('button', { name: 'Undo' }).click();
     await expect(recent(page)).toHaveCount(0);
     expect(s.undos).toEqual(['tok-b-1']);
     expect(s.bodies.filter((b) => b.path === 'undo')).toEqual([{ path: 'undo', token: 'tok-b-1', eventGuid: EB }]);

@@ -131,7 +131,7 @@ test.describe('Demo mode', () => {
     await enterDemo(page);
     await page.goto('/app/checkin');
     // 9 guest rows to check in, carrying 27 people between them.
-    await expect(page.getByText('0 / 9')).toBeVisible();
+    await expect(page.getByText('0 / 9 parties')).toBeVisible();
     await expect(page.getByText(/0 \/ 27 pax/)).toBeVisible();
   });
 
@@ -366,12 +366,13 @@ test.describe('Demo gates', () => {
   test('manual check-in raises the same gate as the camera', async ({ page }) => {
     await enterDemo(page);
     await page.goto('/app/checkin');
-    // No QR tokens are seeded, so every row offers the force-a-pass fallback.
-    await page.getByRole('button', { name: /No QR/i }).first().click();
+    // No QR tokens are seeded, so every row offers the check-in without a QR.
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await page.getByRole('button', { name: 'Check in without QR' }).first().click();
     await expect(page.getByText(/Create a free account to check guests in/i)).toBeVisible();
     // Nobody was checked in behind the gate.
     await page.getByRole('button', { name: /Keep looking around/i }).click();
-    await expect(page.getByText('0 / 9')).toBeVisible();
+    await expect(page.getByText('0 / 9 parties')).toBeVisible();
   });
 
   test('crew are seeded so Big Day is not an empty page', async ({ page }) => {

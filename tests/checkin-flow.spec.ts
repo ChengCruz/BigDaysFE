@@ -35,7 +35,8 @@ const TOKENS: Record<string, string> = { 'g-group': 'tok-group', 'g-solo': 'tok-
 type Writes = { scan: string[]; undo: string[]; other: string[] };
 
 /** Stub the camera library and make /checkin + /qr stateful. */
-async function seedCheckin(page: Page, eventGuid = MOCK_EVENT_GUID) {
+async function seedCheckin(page: Page, eventGuid = MOCK_EVENT_GUID, opts: { withoutQr?: string; blocked?: boolean } = {}) {
+  let withoutQr = opts.withoutQr;
   const checked = new Map<string, string>(); // token -> iso time
   const writes: Writes = { scan: [], undo: [], other: [] };
   const guestByToken = new Map(GUESTS.map((g) => [TOKENS[g.guestId], g]));
@@ -46,8 +47,11 @@ async function seedCheckin(page: Page, eventGuid = MOCK_EVENT_GUID) {
       contentType: 'text/javascript',
       body: `export class Html5Qrcode {
         constructor(id) { window.__qrElement = id; }
-        async start(_cam, _cfg, onDecoded) { window.__scan = onDecoded; }
-        async stop() { window.__scan = undefined; }
+        async start(_cam, _cfg, onDecoded) {
+          if (${!!opts.blocked}) throw 'NotAllowedError: Permission denied';
+          this.cb = onDecoded; window.__scan = onDecoded; window.__cameras = (window.__cameras || 0) + 1;
+        }
+        async stop() { if (window.__scan === this.cb) window.__scan = undefined; window.__cameras -= 1; }
       }
       export default { Html5Qrcode };`,
     }),
@@ -62,7 +66,7 @@ async function seedCheckin(page: Page, eventGuid = MOCK_EVENT_GUID) {
       return route.fulfill({ status: 200, json: { isSuccess: true, data: GUESTS } });
     }
     if (/\/qr\/list\//i.test(url) && method === 'GET') {
-      const data = GUESTS.map((g) => ({
+      const data = GUESTS.filter((g) => g.guestId !== withoutQr).map((g) => ({
         guestId: g.guestId,
         eventId: eventGuid,
         token: TOKENS[g.guestId],
@@ -71,6 +75,10 @@ async function seedCheckin(page: Page, eventGuid = MOCK_EVENT_GUID) {
         checkedInAt: checked.get(TOKENS[g.guestId]) ?? null,
       }));
       return route.fulfill({ status: 200, json: { isSuccess: true, data } });
+    }
+    if (/\/qr\/generate/i.test(url) && method === 'POST') {
+      withoutQr = undefined;
+      return route.fulfill({ status: 200, json: { isSuccess: true, data: { generated: 1, skipped: 2 } } });
     }
     if (/\/checkin\/scan/i.test(url) && method === 'POST') {
       const { token } = req.postDataJSON() as { token: string };
@@ -118,113 +126,308 @@ async function loginAdmin(page: Page, path: string) {
   await page.waitForLoadState('networkidle');
 }
 
-async function openCheckin(page: Page) {
+async function openCheckin(page: Page, opts: { withoutQr?: string; blocked?: boolean } = {}) {
   await page.addInitScript(() => localStorage.setItem('mbd_help_bubble_hint_seen', '1'));
   await mockApi(page);
-  const state = await seedCheckin(page);
+  const state = await seedCheckin(page, MOCK_EVENT_GUID, opts);
   await loginAdmin(page, '/app/checkin');
-  // Crew practice nudge / what's new must not cover the page.
-  await expect(page.locator('h1:has-text("Guest Check-in")')).toBeVisible();
+  await expect(checkedStat(page)).toContainText('pax in');
   return state;
 }
 
 const checkedStat = (page: Page) => page.locator('[data-tour="checkin-stats"]');
+const result = (page: Page) => page.getByTestId('scan-result');
+const searchRows = (page: Page) => page.getByTestId('checkin-search').getByTestId('guest-row');
+const recentRows = (page: Page) => page.getByTestId('recent-activity').getByTestId('guest-row');
+const openSearch = (page: Page) => page.getByRole('button', { name: 'Search', exact: true }).click();
+const cameraReady = (page: Page) =>
+  expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
 
 test.describe('C01 check-in', () => {
   test('scan a 5-guest group: counted once as 5 pax; an immediate repeat and a later repeat do not add', async ({ page }) => {
     const { writes } = await openCheckin(page);
     await expect(checkedStat(page)).toContainText('0 / 8 pax');
-    await page.getByRole('button', { name: /Start Camera/i }).click();
-    await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
+    await cameraReady(page);
 
-    // Camera decoders fire the callback many times per second for one QR: three
-    // back to back must produce one write (in-flight guard).
+    // Camera decoders fire the callback many times per second for one QR.
     await page.evaluate((t) => {
       const f = (window as unknown as { __scan: (s: string) => void }).__scan;
       f(t); f(t); f(t);
     }, TOKENS['g-group']);
-    await expect(page.getByText('Group of Five').first()).toBeVisible();
-    await expect(page.getByText('5 pax').first()).toBeVisible();
+    await expect(result(page)).toContainText('✓ Checked in');
+    await expect(result(page)).toContainText('Group of Five');
+    await expect(result(page)).toContainText('5 pax · No table yet');
+    await expect(result(page)).toContainText(/Checked in at \d/);
     await expect(checkedStat(page)).toContainText('5 / 8 pax');
-    await expect(checkedStat(page)).toContainText('1');
+    await expect(checkedStat(page)).toContainText('1 / 3 parties');
     expect(writes.scan).toEqual(['tok-group']);
 
-    // After the 2s result window the scanner is live again; the same QR is a repeat.
-    await expect(page.getByText('Clearing in 2s')).toHaveCount(0, { timeout: 5000 });
+    // Still in view for longer than the hold: never read again, and the result never times out.
+    for (let i = 0; i < 9; i++) {
+      await page.waitForTimeout(500);
+      await scan(page, TOKENS['g-group']);
+    }
+    expect(writes.scan).toEqual(['tok-group']);
+    await expect(result(page)).toContainText('✓ Checked in');
+
+    // Out of view, then shown again: a new scan.
+    await page.waitForTimeout(3300);
     await scan(page, TOKENS['g-group']);
-    await expect(page.getByText('Already checked in').first()).toBeVisible();
+    await expect(result(page)).toContainText('Already checked in');
+    await expect(result(page)).toContainText(/Checked in at \d/);
     expect(writes.scan).toEqual(['tok-group', 'tok-group']);
     await expect(checkedStat(page)).toContainText('5 / 8 pax');
-    await expect(page.locator('h3:has-text("Recent: 1")')).toBeVisible();
-    await page.screenshot({ path: 'C:/Users/User/Desktop/MYBigDay RSVP Evidence/R6/C01-checkin-repeat-scan-no-double-count.png' });
+    await expect(recentRows(page)).toHaveCount(1);
+  });
+
+  test('another guest is accepted at once, and two codes in view do not take turns', async ({ page }) => {
+    const { writes } = await openCheckin(page);
+    await cameraReady(page);
+    await scan(page, TOKENS['g-group']);
+    await expect(result(page)).toContainText('Group of Five');
+    await scan(page, TOKENS['g-solo']);
+    await expect(result(page)).toContainText('Solo Guest');
+    for (let i = 0; i < 10; i++) {
+      await scan(page, TOKENS[i % 2 ? 'g-solo' : 'g-group']);
+      await page.waitForTimeout(100);
+    }
+    await expect(result(page)).toContainText('Solo Guest');
+    expect(writes.scan).toEqual(['tok-group', 'tok-solo']);
+  });
+
+  test('Undo for a guest another phone already undid tells the truth and corrects the list', async ({ page }) => {
+    const { checked } = await openCheckin(page);
+    await cameraReady(page);
+    await scan(page, TOKENS['g-group']);
+    await expect(checkedStat(page)).toContainText('5 / 8 pax');
+    checked.clear();
+    await page.route(/\/checkin\/undo/i, (route) =>
+      route.fulfill({ status: 422, json: { isSuccess: false, errorCode: 'NOT_CHECKED_IN', message: 'Guest is not checked in.' } }));
+    await result(page).getByRole('button', { name: 'Undo' }).click();
+    await expect(result(page)).toContainText('already undone. They are not checked in');
+    await expect(checkedStat(page)).toContainText('0 / 8 pax');
+  });
+
+  test('a good result shrinks to a strip that frees the camera view; a refusal stays until dismissed', async ({ page }) => {
+    await openCheckin(page);
+    await cameraReady(page);
+    await scan(page, TOKENS['g-group']);
+    await expect(result(page)).toContainText('Ready for the next scan');
+    await expect(result(page)).not.toContainText('Ready for the next scan', { timeout: 5000 });
+    await expect(result(page)).toContainText('Group of Five');
+    await expect(result(page)).toContainText('✓ Checked in');
+    await expect(result(page).getByRole('button', { name: 'Undo' })).toBeVisible();
+
+    await scan(page, 'not-a-guest');
+    await page.waitForTimeout(3500);
+    await expect(result(page)).toContainText('Not found');
+    await result(page).getByRole('button', { name: 'Dismiss' }).click();
+    await expect(result(page)).toContainText('Ready to scan');
+  });
+
+  test('two quick scans send one request at a time; the second is read on a later frame', async ({ page }) => {
+    const { writes } = await openCheckin(page);
+    await cameraReady(page);
+    await page.evaluate(([a, b]) => {
+      const f = (window as unknown as { __scan: (s: string) => void }).__scan;
+      f(a); f(b);
+    }, [TOKENS['g-group'], TOKENS['g-solo']]);
+    await expect(result(page)).toContainText('Group of Five');
+    expect(writes.scan).toEqual(['tok-group']);
+    await scan(page, TOKENS['g-solo']);
+    await expect(result(page)).toContainText('Solo Guest');
+    expect(writes.scan).toEqual(['tok-group', 'tok-solo']);
+  });
+
+  test('Undo on the result card does not check the code still in view back in', async ({ page }) => {
+    const { writes } = await openCheckin(page);
+    await cameraReady(page);
+    await scan(page, TOKENS['g-group']);
+    await result(page).getByRole('button', { name: 'Undo' }).click();
+    await expect(result(page)).toContainText('Check-in undone');
+    await scan(page, TOKENS['g-group']);
+    await expect(checkedStat(page)).toContainText('0 / 8 pax');
+    expect(writes.scan).toEqual(['tok-group']);
+    await result(page).getByRole('button', { name: 'Check in' }).click();
+    await expect(checkedStat(page)).toContainText('5 / 8 pax');
+  });
+
+  test('Search stops the camera, Scan starts it again, leaving the page releases it', async ({ page }) => {
+    await openCheckin(page);
+    await cameraReady(page);
+    const cameras = () => page.evaluate(() => (window as unknown as { __cameras: number }).__cameras);
+    await openSearch(page);
+    await expect.poll(cameras).toBe(0);
+    await page.getByRole('button', { name: 'Scan', exact: true }).click();
+    await expect.poll(cameras).toBe(1);
+    // Client-side navigation: a reload would release the camera whatever the page does.
+    await page.evaluate(() => { history.pushState({}, '', '/app/dashboard'); dispatchEvent(new PopStateEvent('popstate')); });
+    await expect(page).toHaveURL(/dashboard/);
+    await expect.poll(cameras).toBe(0);
   });
 
   test('wrong-event / unknown QR shows "Unknown QR code" and changes nothing', async ({ page }) => {
     const { writes } = await openCheckin(page);
-    await page.getByRole('button', { name: /Start Camera/i }).click();
-    await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
+    await cameraReady(page);
     await scan(page, 'token-from-another-event');
-    await expect(page.getByText('Unknown QR code')).toBeVisible();
+    await expect(result(page)).toContainText('Unknown QR code');
     await expect(checkedStat(page)).toContainText('0 / 8 pax');
     expect(writes.scan).toEqual(['token-from-another-event']);
     await expect(page.getByText(/^Recent:/)).toHaveCount(0);
   });
 
+  test('a result on screen never hides the way to restart the camera', async ({ page }) => {
+    await openCheckin(page);
+    await cameraReady(page);
+    await scan(page, TOKENS['g-group']);
+    await page.getByRole('button', { name: 'Stop camera' }).click();
+    await expect(result(page)).toContainText('Group of Five');
+    await result(page).getByRole('button', { name: 'Start Camera' }).click();
+    await cameraReady(page);
+    await expect(result(page)).toContainText('Ready for the next scan');
+  });
+
   test('manual lookup by name, check in, then Undo from the guest row', async ({ page }) => {
     const { writes } = await openCheckin(page);
-    await page.getByPlaceholder('Search by name or phone…').fill('pair');
-    await expect(page.getByText('Solo Guest')).toHaveCount(0);
-    const row = page.locator('div.px-4.py-3', { hasText: 'Pair Guest' });
-    await row.getByRole('button', { name: 'Check in' }).click();
-    await expect(page.getByText('Pair Guest · 2 pax checked in')).toBeVisible();
+    await openSearch(page);
+    await page.getByRole('searchbox').fill('pair');
+    await expect(searchRows(page)).toHaveCount(1);
+    await searchRows(page).getByRole('button', { name: 'Check in' }).click();
+    // The result shows over the camera, as for a scan.
+    await expect(result(page)).toContainText('Pair Guest');
     await expect(checkedStat(page)).toContainText('2 / 8 pax');
     expect(writes.scan).toEqual(['tok-pair']);
-    await page.screenshot({ path: 'C:/Users/User/Desktop/MYBigDay RSVP Evidence/R6/C01-checkin-manual-lookup.png' });
 
-    await row.getByRole('button', { name: 'Undo' }).click();
-    await expect(row.getByRole('button', { name: 'Check in' })).toBeVisible();
+    await openSearch(page);
+    await searchRows(page).filter({ hasText: 'Pair Guest' }).getByRole('button', { name: 'Undo' }).click();
+    await expect(result(page)).toContainText('Check-in undone');
     await expect(checkedStat(page)).toContainText('0 / 8 pax');
     expect(writes.undo).toEqual(['tok-pair']);
   });
 
-  test('undo from the Recent list reverses a scan', async ({ page }) => {
+  test('undo from Recent activity reverses a scan', async ({ page }) => {
     const { writes } = await openCheckin(page);
-    await page.getByRole('button', { name: /Start Camera/i }).click();
-    await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
+    await cameraReady(page);
     await scan(page, TOKENS['g-group']);
     await expect(checkedStat(page)).toContainText('5 / 8 pax');
-    await page.locator('li', { hasText: 'Group of Five' }).getByRole('button', { name: 'Undo' }).click();
+    await recentRows(page).filter({ hasText: 'Group of Five' }).getByRole('button', { name: 'Undo' }).dblclick();
     await expect(checkedStat(page)).toContainText('0 / 8 pax');
-    await expect(page.getByText(/^Recent:/)).toHaveCount(0);
+    await expect(page.getByTestId('recent-activity')).toContainText('No arrivals yet.');
     expect(writes.undo).toEqual(['tok-group']);
   });
 
-  test('Practice mode never writes: simulate scan, manual check-in, real QR rejected, zero non-GET requests', async ({ page }) => {
+  test('a guest without a QR needs a confirmation, then generates the pass and checks in', async ({ page }) => {
+    const { writes } = await openCheckin(page, { withoutQr: 'g-solo' });
+    await openSearch(page);
+    const row = searchRows(page).filter({ hasText: 'Solo Guest' });
+    await expect(row).toContainText('No QR code');
+    await row.getByRole('button', { name: 'Check in without QR' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Confirm Solo Guest is here');
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    expect(writes.scan).toEqual([]);
+    expect(writes.other.filter((w) => /generate/i.test(w))).toEqual([]);
+
+    await row.getByRole('button', { name: 'Check in without QR' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Check in' }).click();
+    await expect(result(page)).toContainText('✓ Checked in');
+    expect(writes.other.filter((w) => /generate/i.test(w))).toHaveLength(1);
+    expect(writes.scan).toEqual(['tok-solo']);
+  });
+
+  for (const failure of [
+    { name: 'server error', act: (route: Route) => route.fulfill({ status: 500, json: {} }), text: 'The server had a problem' },
+    { name: 'no answer', act: (route: Route) => route.abort('failed'), text: 'No answer from the server' },
+  ]) {
+    test(`${failure.name}: not confirmed, nothing shown as done, retry reads the same code`, async ({ page }) => {
+      await openCheckin(page);
+      await cameraReady(page);
+      let calls = 0;
+      await page.route(/\/checkin\/scan/i, (route) => { calls++; return failure.act(route); });
+      await scan(page, TOKENS['g-group']);
+      await expect(result(page)).toContainText('Not confirmed');
+      await expect(result(page)).toContainText(failure.text);
+      await expect(checkedStat(page)).toContainText('0 / 8 pax');
+      await expect(page.getByText('✓ Checked in')).toHaveCount(0);
+      await scan(page, TOKENS['g-group']);
+      expect(calls).toBe(1);
+      await result(page).getByRole('button', { name: 'Scan again' }).click();
+      await scan(page, TOKENS['g-group']);
+      await expect.poll(() => calls).toBe(2);
+    });
+  }
+
+  test('a request that never answers is reported as not confirmed', async ({ page }) => {
+    await page.clock.install();
+    await openCheckin(page);
+    await cameraReady(page);
+    await page.route(/\/checkin\/scan/i, () => {});
+    await scan(page, TOKENS['g-group']);
+    await expect(result(page)).toContainText('Checking');
+    await page.clock.fastForward(16_000);
+    await expect(result(page)).toContainText('Not confirmed');
+  });
+
+  test('offline: says so, releases the camera, offers no action, and recovers', async ({ page, context }) => {
     const { writes } = await openCheckin(page);
+    await cameraReady(page);
+    await context.setOffline(true);
+    await expect(result(page)).toContainText('Offline');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __cameras: number }).__cameras)).toBe(0);
+    await openSearch(page);
+    await expect(page.getByRole('dialog')).toContainText('Reconnect');
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+    expect(writes.scan).toEqual([]);
+    await context.setOffline(false);
+    await cameraReady(page);
+    await expect(result(page)).toContainText('Ready to scan');
+  });
+
+  test('camera blocked: says what to do and offers search', async ({ page }) => {
+    await openCheckin(page, { blocked: true });
+    await expect(result(page)).toContainText('Camera blocked');
+    await result(page).getByRole('button', { name: 'Search by name' }).click();
+    await expect(searchRows(page)).toHaveCount(3);
+  });
+
+  test('Practice never writes: demo scans, search, undo, a real QR refused, zero non-GET requests', async ({ page }) => {
+    const { writes } = await openCheckin(page);
+    await cameraReady(page);
     const writesBefore = writes.other.length; // sign-in traffic is not a practice write
     await page.getByRole('button', { name: /^Practice$/ }).click();
-    await expect(page.getByText('Practice Check-in')).toBeVisible();
-    // Manual tab first (the modal opens on it): check a demo guest in.
-    await page.getByRole('button', { name: 'Check in' }).last().click();
-    await expect(page.getByText('1 / 3 checked in')).toBeVisible();
-    // QR tab: simulate a scan of another demo guest.
-    await page.getByRole('button', { name: /QR scan/ }).click();
-    await page.getByRole('button', { name: /Priya Kumar/ }).click();
-    await page.getByRole('button', { name: /Simulate scan/i }).click();
-    await expect(page.getByText(/Priya Kumar \(demo\)/).first()).toBeVisible();
-    // A REAL guest QR through the practice camera is refused locally.
-    await page.getByRole('button', { name: /Start Camera/i }).last().click();
-    await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
+    await expect(page.getByText('Practice · No live changes')).toBeVisible();
+    await expect(checkedStat(page)).toContainText('0 / 7 pax');
+    await cameraReady(page);
+
+    // A REAL guest QR is refused locally.
     await scan(page, TOKENS['g-group']);
-    await expect(page.getByText(/not a demo QR/i)).toBeVisible();
-    await page.screenshot({ path: 'C:/Users/User/Desktop/MYBigDay RSVP Evidence/R6/C01-practice-mode-no-writes.png' });
-    // Real stats untouched, and no request left the browser except GETs.
-    await expect(checkedStat(page)).toContainText('0 / 8 pax');
+    await expect(result(page)).toContainText('not a demo QR');
+    await page.getByText('Practice QR codes').click();
+    await page.getByRole('button', { name: 'Simulate scan' }).first().click();
+    await expect(result(page)).toContainText('Alex Tan (demo)');
+    await openSearch(page);
+    await searchRows(page).filter({ hasText: 'Priya Kumar' }).getByRole('button', { name: 'Check in' }).click();
+    await expect(checkedStat(page)).toContainText('3 / 7 pax');
+    await recentRows(page).filter({ hasText: 'Priya Kumar' }).getByRole('button', { name: 'Undo' }).click();
+    await expect(checkedStat(page)).toContainText('2 / 7 pax');
+
     expect(writes.scan).toEqual([]);
     expect(writes.undo).toEqual([]);
     expect(writes.other.slice(writesBefore)).toEqual([]);
-    const sandbox = await page.evaluate(() => localStorage.getItem('bigdays.practiceCheckIn.v1'));
-    expect(sandbox).not.toBeNull();
+
+    await page.getByRole('button', { name: 'End practice' }).click();
+    await expect(checkedStat(page)).toContainText('0 / 8 pax');
+    await expect(page.getByTestId('recent-activity')).toContainText('No arrivals yet.');
+  });
+
+  test('phone, tablet and desktop: no sideways scroll, no help bubble', async ({ page }) => {
+    await openCheckin(page);
+    await cameraReady(page);
+    await scan(page, TOKENS['g-group']);
+    for (const width of [390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 844 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    }
+    await expect(page.locator('[data-tour="help-bubble"]')).toHaveCount(0);
   });
 });
 
@@ -233,8 +436,6 @@ test.describe('C02 crew + normal user views', () => {
     await mockApi(page);
     await page.addInitScript(() => {
       localStorage.setItem('mbd_help_bubble_hint_seen', '1');
-      // Skip the once-per-session practice nudge so it does not cover the page.
-      sessionStorage.setItem('bigdays.practiceCheckIn.crewSeen', '1');
     });
     const { writes } = await seedCheckin(page, CREW_EVENT);
     const seen: string[] = [];
@@ -257,21 +458,23 @@ test.describe('C02 crew + normal user views', () => {
     await page.getByPlaceholder('4–6 digit PIN').fill('123456');
     await page.getByRole('button', { name: /sign in|log in|enter/i }).first().click();
     await expect(page).toHaveURL(/\/app\/checkin/);
-    await expect(page.locator('h1:has-text("Guest Check-in")')).toBeVisible();
+    // First run: one screen, two choices, and the choice is remembered for the session.
+    await expect(page.getByRole('heading', { name: 'Welcome to check-in' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Practice', exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Start live check-in' }).click();
 
     expect(await page.evaluate(() => sessionStorage.getItem('crew_event_guid'))).toBe(CREW_EVENT);
-    await expect(page.getByText('Group of Five')).toBeVisible();
+    await expect(checkedStat(page)).toContainText('0 / 8 pax');
     expect(seen.some((s) => s === `GET /Guest/ByEvent/${CREW_EVENT}`)).toBe(true);
     // Crew never calls the organiser's events-list endpoints.
     expect(seen.filter((s) => /GetEventsList/i.test(s))).toEqual([]);
 
-    await page.getByRole('button', { name: /Start Camera/i }).click();
-    await expect.poll(() => page.evaluate(() => typeof (window as unknown as { __scan?: unknown }).__scan)).toBe('function');
+    await cameraReady(page);
     await scan(page, TOKENS['g-group']);
     await expect(checkedStat(page)).toContainText('5 / 8 pax');
     expect(seen).toContain('POST /checkin/scan');
     expect(writes.scan).toEqual(['tok-group']);
-    await page.screenshot({ path: 'C:/Users/User/Desktop/MYBigDay RSVP Evidence/R6/C02-crew-checkin-bound-event.png' });
   });
 
   /** The Couple | Planner control in the header, the same at every width. */

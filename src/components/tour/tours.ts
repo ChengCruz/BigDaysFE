@@ -386,14 +386,14 @@ export const TOURS: TourDefinition[] = [
         target: '[data-tour="checkin-scanner"]',
         title: "QR scanner",
         content:
-          'Tap "Start Camera" and point it at a guest\'s QR code. They check in with one beep.',
+          "The camera is on while Scan is selected. Point it at a guest's QR code. The result stays on screen until the next scan.",
       },
       {
         ...commonStepProps,
         target: '[data-tour="checkin-manual"]',
         title: "Manual check-in",
         content:
-          "If a guest can't show their QR, search by name or phone and tap to check them in.",
+          "If a guest can't show their QR, tap Search, find them by name or phone and check them in.",
       },
     ],
   },
