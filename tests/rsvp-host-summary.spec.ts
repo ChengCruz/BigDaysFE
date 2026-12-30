@@ -151,11 +151,11 @@ test.describe('G01: Planner mode shows the same numbers on the RSVPs page', () =
     await page.reload();
     await page.waitForLoadState('networkidle');
     // 4 Guest rows (a row count) ...
-    const total = page.locator('text=Total Guests').first().locator('../..');
-    await expect(total).toContainText('4');
-    // ... and the pax-0 row says "0 people", not the old `|| 1` fallback.
-    const zero = page.locator('li').filter({ hasText: 'Zero Pax' });
-    await expect(zero).toContainText('0 people');
+    const total = page.locator('[data-tour="guests-stats"] .st-metrics > div').first();
+    await expect(total).toContainText('4Total parties');
+    // ... and the pax-0 row says 0, not the old `|| 1` fallback: a cell in the table, "0 pax" on a narrow row.
+    const zero = page.getByTestId('guest-row').filter({ hasText: 'Zero Pax' });
+    await expect(zero.getByText(/^(0|Other · 0 pax)$/)).toBeVisible();
   });
 });
 

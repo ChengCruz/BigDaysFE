@@ -85,26 +85,6 @@ export function useGuestsByTable(eventId: string, tableId: string) {
   });
 }
 
-export function useCreateGuest(eventId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: {
-      eventGuid: string;
-      guestName?: string;
-      pax?: number;
-      phoneNo?: string;
-      groupId?: string;
-      rsvpId?: string;
-      tableId?: string;
-    }) => client.post(GuestEndpoints.create, payload).then((r) => r.data),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["guests", eventId] });
-      trackEvent("guest_added");
-      trackAction("guests", "added");
-    },
-  });
-}
-
 export function useUpdateGuest(eventId: string) {
   const qc = useQueryClient();
   return useMutation({

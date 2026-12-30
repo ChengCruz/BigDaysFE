@@ -26,7 +26,7 @@ async function assertNoHorizontalOverflow(page: Page) {
  */
 async function assertModalPanelFitsViewport(page: Page) {
   const viewport = page.viewportSize()!;
-  const panel = page.locator('.fixed.inset-0 > div').first();
+  const panel = page.locator('.fixed.inset-0:visible > div').first();
   await expect(panel).toBeVisible();
   const box = await panel.boundingBox();
   expect(box, 'modal panel must have a bounding box').not.toBeNull();
@@ -43,7 +43,7 @@ async function assertModalPanelFitsViewport(page: Page) {
 async function assertModalHasSideMarginsOnMobile(page: Page) {
   const viewport = page.viewportSize()!;
   if (viewport.width > 480) return; // assertion only meaningful at mobile widths
-  const panel = page.locator('.fixed.inset-0 > div').first();
+  const panel = page.locator('.fixed.inset-0:visible > div').first();
   const box = await panel.boundingBox();
   expect(box, 'modal panel must have a bounding box on mobile').not.toBeNull();
   expect(box!.x,                                    'modal must have left margin on mobile (≥8 px)').toBeGreaterThan(8);
@@ -54,7 +54,7 @@ async function assertModalHasSideMarginsOnMobile(page: Page) {
 async function assertModalInputsFitViewport(page: Page) {
   const viewport = page.viewportSize()!;
   const fields = page.locator(
-    '.fixed.inset-0 input:visible, .fixed.inset-0 textarea:visible, .fixed.inset-0 select:visible',
+    '.fixed.inset-0:visible input:visible, .fixed.inset-0:visible textarea:visible, .fixed.inset-0:visible select:visible',
   );
   const count = await fields.count();
   expect(count, 'modal must contain at least one form field').toBeGreaterThan(0);
@@ -69,7 +69,7 @@ async function assertModalInputsFitViewport(page: Page) {
 /** Assert every visible button inside the open modal is within viewport width. */
 async function assertModalButtonsFitViewport(page: Page) {
   const viewport = page.viewportSize()!;
-  const buttons = page.locator('.fixed.inset-0 button:visible');
+  const buttons = page.locator('.fixed.inset-0:visible button:visible');
   const count = await buttons.count();
   expect(count, 'modal must contain at least one button').toBeGreaterThan(0);
   for (let i = 0; i < count; i++) {
@@ -290,7 +290,7 @@ test.describe('Responsive: UserFormModal (edit)', () => {
 
   test('modal panel does not exceed viewport height (or scrolls internally)', async ({ page }) => {
     const viewport = page.viewportSize()!;
-    const panel    = page.locator('.fixed.inset-0 > div').first();
+    const panel    = page.locator('.fixed.inset-0:visible > div').first();
     const box      = await panel.boundingBox();
     expect(box).not.toBeNull();
     // Panel height should be constrained to viewport (content scrolls inside via max-h-[75vh])
@@ -350,7 +350,7 @@ test.describe('Responsive: QuickSetupModal (bulk create)', () => {
   });
 
   test('grid rows do not overflow modal panel', async ({ page }) => {
-    const panel = page.locator('.fixed.inset-0 > div').first();
+    const panel = page.locator('.fixed.inset-0:visible > div').first();
     const panelBox = await panel.boundingBox();
     expect(panelBox).not.toBeNull();
     const gridRows = page.locator('.fixed.inset-0 .grid');
@@ -377,7 +377,7 @@ test.describe('Responsive: QuickSetupModal (bulk create)', () => {
     // QuickSetupModal has many category rows; on small screens it may exceed viewport height.
     // The modal panel or its inner form should allow vertical scroll.
     const viewport = page.viewportSize()!;
-    const panel    = page.locator('.fixed.inset-0 > div').first();
+    const panel    = page.locator('.fixed.inset-0:visible > div').first();
     const box      = await panel.boundingBox();
     expect(box).not.toBeNull();
     if (box!.height > viewport.height) {
@@ -470,8 +470,13 @@ test.describe('Responsive: DeleteConfirmationModal', () => {
 test.describe('Responsive: GuestFormModal (edit)', () => {
   test.beforeEach(async ({ page }) => {
     await gotoAuthenticated(page, '/app/guests');
-    await page.getByRole('button', { name: 'Edit' }).first().click();
-    await page.waitForSelector('.fixed.inset-0', { timeout: 5000 });
+    await expect(page.getByTestId('guest-row').first()).toBeVisible();
+    // Narrow screens keep the actions inside the opened row.
+    const toggle = page.getByTestId('guest-row').first().locator('button[aria-expanded]');
+    if (await toggle.count()) await toggle.click();
+    await page.getByRole('button', { name: /^Actions for/ }).first().click();
+    await page.getByRole('button', { name: 'Edit guest' }).click();
+    await page.waitForSelector('.fixed.inset-0:visible', { timeout: 5000 });
   });
 
   test('modal panel fits viewport width', async ({ page }) => {
@@ -495,28 +500,19 @@ test.describe('Responsive: GuestFormModal (edit)', () => {
   });
 });
 
-// ── Guest Table-Assignment modal (inline) ─────────────────────────────────────
-// This modal is rendered inline in GuestsPage (not via Modal.tsx) but uses the
-// same fixed-overlay pattern; verify it is also responsive.
+// ── Guest Table-Assignment dialog ─────────────────────────────────────────────
+// A native <dialog>, so it has no .fixed.inset-0 overlay to measure.
 
-test.describe('Responsive: Guest Table-Assignment modal', () => {
-  test.beforeEach(async ({ page }) => {
+test.describe('Responsive: Guest Table-Assignment dialog', () => {
+  test('fits the viewport with side margins and no horizontal overflow', async ({ page }) => {
     await gotoAuthenticated(page, '/app/guests');
-    // MOCK_GUEST (Alice) has no tableId → "Assign Table" button is shown
-    await page.getByRole('button', { name: 'Assign Table' }).first().click();
-    await page.waitForSelector('.fixed.inset-0', { timeout: 5000 });
-  });
-
-  test('modal panel fits viewport width', async ({ page }) => {
-    await assertModalPanelFitsViewport(page);
-  });
-
-  test('no horizontal document overflow when open', async ({ page }) => {
+    await page.getByRole('button', { name: /assign table for Alice/ }).click();
+    const box = await page.getByRole('dialog', { name: 'Assign table' }).boundingBox();
+    const { width, height } = page.viewportSize()!;
+    expect(box!.x).toBeGreaterThan(8);
+    expect(width - (box!.x + box!.width)).toBeGreaterThan(8);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(height + 1);
     await assertNoHorizontalOverflow(page);
-  });
-
-  test('modal has side margins on mobile viewport', async ({ page }) => {
-    // This inline modal uses `p-4` on the overlay; should pass as a regression guard
-    await assertModalHasSideMarginsOnMobile(page);
   });
 });

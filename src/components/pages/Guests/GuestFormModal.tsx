@@ -1,9 +1,8 @@
 // src/components/pages/Guests/GuestFormModal.tsx
-import React, { useState, useEffect } from "react";
-import { type Guest, useCreateGuest, useUpdateGuest } from "../../../api/hooks/useGuestsApi";
+import React, { useState } from "react";
+import { type Guest, useUpdateGuest } from "../../../api/hooks/useGuestsApi";
 import { useTablesApi } from "../../../api/hooks/useTablesApi";
 import { useAuth } from "../../../api/hooks/useAuth";
-import { useEventContext } from "../../../context/EventContext";
 import { Modal } from "../../molecules/Modal";
 import { FormField } from "../../molecules/FormField";
 import { Button } from "../../atoms/Button";
@@ -56,53 +55,30 @@ function parsePhoneNo(phoneNo: string): { countryCode: string; phoneNumber: stri
 
 const GUEST_TYPES = ["Family", "VIP", "Friend", "Other"] as const;
 
+/** Edit only: guests are created from RSVPs. Mount it while editing. */
 interface Props {
-  isOpen: boolean;
   onClose: () => void;
-  guest?: Guest;
+  guest: Guest;
   eventId: string;
 }
 
 export const GuestFormModal: React.FC<Props> = ({
-  isOpen,
   onClose,
   guest,
   eventId,
 }) => {
   useAuth();
-  const { event } = useEventContext()!;
-  const createGuest = useCreateGuest(eventId);
   const updateGuest = useUpdateGuest(eventId);
   const { data: tables = [] } = useTablesApi(eventId);
 
-  const [guestName, setGuestName] = useState("");
-  const [countryCode, setCountryCode] = useState("+60");
-  const [phoneNumber, setPhoneNumber] = useState("");
-  const [pax, setPax] = useState<number>(1);
-  const [flag, setFlag] = useState("Family");
-  const [notes, setNotes] = useState("");
-  const [tableId, setTableId] = useState("");
-
-  useEffect(() => {
-    if (isOpen && guest) {
-      setGuestName(guest.name || guest.guestName || "");
-      const parsed = parsePhoneNo(guest.phoneNo || "");
-      setCountryCode(parsed.countryCode);
-      setPhoneNumber(parsed.phoneNumber);
-      setPax(guest.pax ?? guest.noOfPax ?? 1);
-      setFlag(guest.flag || guest.guestType || "Family");
-      setNotes(guest.notes || guest.remarks || "");
-      setTableId(guest.tableId || "");
-    } else if (isOpen && !guest) {
-      setGuestName("");
-      setCountryCode("+60");
-      setPhoneNumber("");
-      setPax(1);
-      setFlag("Family");
-      setNotes("");
-      setTableId("");
-    }
-  }, [isOpen, guest]);
+  const [initialPhone] = useState(() => parsePhoneNo(guest.phoneNo || ""));
+  const [guestName, setGuestName] = useState(guest.name || guest.guestName || "");
+  const [countryCode, setCountryCode] = useState(initialPhone.countryCode);
+  const [phoneNumber, setPhoneNumber] = useState(initialPhone.phoneNumber);
+  const [pax, setPax] = useState<number>(guest.pax ?? guest.noOfPax ?? 1);
+  const [flag, setFlag] = useState(guest.flag || guest.guestType || "Family");
+  const [notes, setNotes] = useState(guest.notes || guest.remarks || "");
+  const [tableId, setTableId] = useState(guest.tableId || "");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,29 +93,16 @@ export const GuestFormModal: React.FC<Props> = ({
       : "";
 
     const doSave = async () => {
-      if (guest) {
-        const guestId = guest.guestId ?? guest.id;
-        await updateGuest.mutateAsync({
-          guestId,
-          name: guestName.trim(),
-          pax,
-          phoneNo: builtPhoneNo,
-          flag,
-          notes: notes.trim(),
-          tableId: tableId || undefined,
-        });
-        toast.success(`${guestName} updated successfully`);
-      } else {
-        const eventGuid = event?.id ?? eventId;
-        await createGuest.mutateAsync({
-          eventGuid,
-          guestName: guestName.trim(),
-          pax,
-          phoneNo: builtPhoneNo,
-          tableId: tableId || undefined,
-        });
-        toast.success(`${guestName} created successfully`);
-      }
+      await updateGuest.mutateAsync({
+        guestId: guest.guestId ?? guest.id,
+        name: guestName.trim(),
+        pax,
+        phoneNo: builtPhoneNo,
+        flag,
+        notes: notes.trim(),
+        tableId: tableId || undefined,
+      });
+      toast.success(`${guestName} updated successfully`);
       onClose();
     };
 
@@ -153,25 +116,17 @@ export const GuestFormModal: React.FC<Props> = ({
           return;
         } catch { /* fall through to show error */ }
       }
-      toast.error(`Failed to ${guest ? "update" : "create"} guest`);
+      toast.error("Failed to update guest");
     }
   };
 
-  const isPending = createGuest.isPending || updateGuest.isPending;
-
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title={guest ? "Edit Guest" : "New Guest"}
-    >
+    <Modal isOpen onClose={onClose} title="Edit Guest">
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* RSVP decoupling notice, edit mode only */}
-        {guest && (
-          <p className="text-xs text-slate-400 dark:text-slate-500">
-            Changes here only update guest details and won't affect the original RSVP.
-          </p>
-        )}
+        {/* RSVP decoupling notice */}
+        <p className="text-xs text-slate-400 dark:text-slate-500">
+          Changes here only update guest details and won't affect the original RSVP.
+        </p>
 
         {/* Guest Name */}
         <FormField
@@ -216,30 +171,28 @@ export const GuestFormModal: React.FC<Props> = ({
           step={1}
         />
 
-        {/* Guest Type (flag), edit only */}
-        {guest && (
-          <div>
-            <label className="block mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
-              Guest Type
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {GUEST_TYPES.map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  onClick={() => setFlag(type)}
-                  className={`px-3 py-1.5 rounded-full text-sm font-medium border transition-all ${
-                    flag === type
-                      ? "bg-primary text-white border-primary"
-                      : "bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-gray-200 dark:border-gray-600 hover:border-gray-300"
-                  }`}
-                >
-                  {type}
-                </button>
-              ))}
-            </div>
+        {/* Guest Type (flag) */}
+        <div>
+          <label className="block mb-2 text-sm font-medium text-gray-700 dark:text-gray-300">
+            Guest Type
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {GUEST_TYPES.map((type) => (
+              <button
+                key={type}
+                type="button"
+                onClick={() => setFlag(type)}
+                className={`px-3 py-1.5 rounded-full text-sm font-medium border transition-all ${
+                  flag === type
+                    ? "bg-primary text-white border-primary"
+                    : "bg-white dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-gray-200 dark:border-gray-600 hover:border-gray-300"
+                }`}
+              >
+                {type}
+              </button>
+            ))}
           </div>
-        )}
+        </div>
 
         {/* Table Assignment */}
         <div className="flex flex-col gap-1">
@@ -279,8 +232,8 @@ export const GuestFormModal: React.FC<Props> = ({
           <Button variant="secondary" onClick={onClose} type="button">
             Cancel
           </Button>
-          <Button variant="primary" type="submit" loading={isPending}>
-            {guest ? "Save Changes" : "Create Guest"}
+          <Button variant="primary" type="submit" loading={updateGuest.isPending}>
+            Save Changes
           </Button>
         </div>
       </form>
