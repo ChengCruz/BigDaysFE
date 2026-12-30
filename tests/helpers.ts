@@ -783,6 +783,22 @@ export interface PublicRsvpMock {
   requests: string[];
 }
 
+/**
+ * Serves the mock event as one on the new RSVP designer. The version belongs to the
+ * event, so a spec that opens v4 with no saved design needs this. Applies from the
+ * next page load on.
+ */
+export async function serveEventOnNewDesigner(page: Page, extra: Record<string, unknown> = {}) {
+  await page.route(/__mock_api__\/event\/GetEventsListByUser/i, (route) =>
+    route.fulfill({ status: 200, json: { isSuccess: true, data: [{ ...MOCK_EVENT, designerVersion: 4, ...extra }] } }));
+}
+
+/** The designer's Questions tool keeps its question ideas folded once the host has questions. */
+export async function openQuestionIdeas(page: Page) {
+  const ideas = page.locator('details', { has: page.locator('summary', { hasText: 'Need ideas?' }) });
+  if ((await ideas.getAttribute('open')) === null) await ideas.locator('summary').click();
+}
+
 /** Mocks everything the public RSVP pages call. Call before page.goto. */
 export async function mockPublicRsvp(
   page: Page,

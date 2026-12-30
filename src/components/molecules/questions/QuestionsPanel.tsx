@@ -38,6 +38,7 @@ import {
 import { QuestionEditorForm } from "./QuestionEditorForm";
 import { createQuestionDraftStore, type QuestionDraftStore, type QuestionEditorTarget, type NewPrefill } from "./questionDraftStore";
 import { QuestionList } from "./QuestionList";
+import { useRsvpsApi } from "../../../api/hooks/useRsvpsApi";
 import { QUESTION_SUGGESTIONS, type QuestionSuggestion } from "./questionSuggestions";
 
 export interface QuestionsPanelProps {
@@ -341,9 +342,21 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
       />
     );
 
+  // Designer: the host came here for their own questions, so they come first.
+  const tight = !!compact;
+  const showBuiltIn = new URLSearchParams(window.location.search).get("show") === "built-in";
+  // The server refuses edits and moves once a guest has answered; replies say which those are.
+  const { data: replies = [] } = useRsvpsApi(tight ? eventGuid : "");
+  const answered = new Set(replies.flatMap((r) => (r.answers ?? []).map((a) => String(a.questionId))));
+
   return (
     <div className={`flex flex-col ${compact ? "gap-3" : "gap-5"}`}>
-      <div className="rounded-xl border border-primary/15 bg-primary/5 px-4 py-3 text-[13px] text-text/80">
+      {tight && (
+        <div className="rounded-xl border border-primary/15 bg-primary/5 px-3 py-2.5 text-[12.5px] leading-snug text-text/80">
+          <p><b className="font-semibold text-text">Changes go live right away.</b> Undo, Save draft and Publish only affect the design. Ask each question once per party.</p>
+        </div>
+      )}
+      {!tight && <div className="rounded-xl border border-primary/15 bg-primary/5 px-4 py-3 text-[13px] text-text/80">
         <p className="font-semibold text-text">One reply covers the whole party.</p>
         <p className="mt-0.5">
           Ask each question once per household, for example “How many vegetarian meals does your party need?”
@@ -354,7 +367,7 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
             Questions save on their own. Save draft and Publish only change the page design, not these questions.
           </p>
         )}
-      </div>
+      </div>}
 
       {notice && (
         <div
@@ -370,7 +383,14 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
       )}
 
       {/* ─── Built-in fields: asked on every RSVP, never created as questions ─── */}
-      <section aria-labelledby="builtin-h" className="flex flex-col gap-2">
+      {tight && (
+        <details open={showBuiltIn} className="rounded-xl border border-primary/10 bg-white px-3 py-2.5 text-[12.5px]">
+          <summary className="cursor-pointer font-semibold text-text">Guest details: 4 built-in fields</summary>
+          <ul className="mt-2 flex flex-col gap-1.5">{BUILT_IN_LIST.map((b) => <li key={b.label} className="flex justify-between gap-3"><span className="shrink-0 font-semibold text-text">{b.label}</span><span className="text-right text-text/60">{b.hint}</span></li>)}</ul>
+          <p className="mt-2 border-t border-primary/10 pt-2 text-text/60">Choose which of these show on the form in the Guest details block.</p>
+        </details>
+      )}
+      {!tight && <section aria-labelledby="builtin-h" className="flex flex-col gap-2">
         <h3 id="builtin-h" className="text-[12px] font-extrabold uppercase tracking-widest text-text/45">
           Always asked (built in)
         </h3>
@@ -385,7 +405,7 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
             </li>
           ))}
         </ul>
-      </section>
+      </section>}
 
       {/* ─── Add + suggestions ─── */}
       <section data-tour="formfields-actions" className="flex flex-col gap-2">
@@ -396,8 +416,10 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
             Add question
           </Button>
         </div>
+        <details open={!tight || fields.length === 0} className={tight ? "text-[12.5px]" : "contents"}>
+        <summary className={tight ? "mb-2 w-fit cursor-pointer font-semibold text-primary" : "hidden"}>Need ideas?</summary>
         <div className="flex flex-wrap items-center gap-2" aria-label="Question ideas">
-          <span className="text-[12px] text-text/55">Ideas:</span>
+          {!tight && <span className="text-[12px] text-text/55">Ideas:</span>}
           {QUESTION_SUGGESTIONS.map((s) => (
             <button
               key={s.id}
@@ -410,6 +432,7 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
             </button>
           ))}
         </div>
+        </details>
       </section>
 
       {duplicate && (
@@ -495,6 +518,7 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
           <>
             {active.length > 0 && (
               <QuestionList
+                stacked={tight} answered={tight ? answered : undefined}
                 items={active}
                 busyKeys={busy}
                 moving={moving}
@@ -514,6 +538,7 @@ export function QuestionsPanel({ eventGuid, onSaved, compact, readOnly, onBlocke
                   Hidden questions stay off your invite but keep every answer guests already gave.
                 </p>
                 <QuestionList
+                  stacked={tight} answered={tight ? answered : undefined}
                   items={hidden}
                   hidden
                   busyKeys={busy}

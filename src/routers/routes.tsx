@@ -1,5 +1,7 @@
 // src/routers/AppRoutes.tsx
-import { Routes, Route, Navigate, Outlet, useNavigate, useLocation } from "react-router";
+import { useEffect } from "react";
+import { Routes, Route, Navigate, Outlet, useNavigate, useLocation, useParams } from "react-router";
+import { PageLoader } from "../components/atoms/PageLoader";
 
 import LandingPage from "../components/pages/Landing/LandingPage";
 import LoginPage from "../components/pages/Auth/LoginPage";
@@ -23,6 +25,7 @@ import { TourProvider } from "../components/tour/TourProvider";
 import { NoEventsState } from "../components/molecules/NoEventsState";
 import { useEventContext } from "../context/EventContext";
 import { useUiMode } from "../context/UiModeContext";
+import { designerQuestions, questionsInDesigner } from "../utils/questionsHome";
 import { DemoEntryPage, isDemoActive } from "../demo";
 
 const CREW_ALLOWED_PATHS = ["/app/checkin", "/app/guests", "/app/tables"];
@@ -153,6 +156,19 @@ function BigDayRoute() {
  */
 function FormFieldsRoute() {
   const { mode } = useUiMode();
+  const { event, events, eventsLoading, eventId, setEventId } = useEventContext();
+  // An event's own address wins over the event selected before, so its questions open and not another's.
+  const { id } = useParams();
+  const linked = id && id !== eventId && events?.some((e) => e.id === id) ? id : undefined;
+  useEffect(() => { if (linked) setEventId(linked); }, [linked, setEventId]);
+  if (linked) return <PageLoader message="Loading..." />;
+  // Archived or unknown: another event is selected in its place, and its questions must not open here.
+  if (id && !eventsLoading && !events?.some((e) => e.id === id)) {
+    return <NoEventsState title="This event isn't available" message="It may be archived. Choose another event, or restore this one from your events." showButton={false} />;
+  }
+  if (id && eventsLoading) return <PageLoader message="Loading..." />;
+  // Old bookmarks: on the new designer the questions are edited in its Questions tool.
+  if (questionsInDesigner(event)) return <Navigate replace to={designerQuestions(eventId)} />;
   return mode === "couple" ? <CoupleQuestionsPage /> : <FormFieldsPage />;
 }
 

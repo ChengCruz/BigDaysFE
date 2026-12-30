@@ -108,7 +108,7 @@ async function openDesigner(
       const answered = srv.version;
       return route.fulfill({ status: 200, json: { isSuccess: true, data: designBody(answered, srv.live) } });
     }
-    const pub = url.match(/\/RsvpDesign\/[^/]+\/design\/(\d+)\/publish$/i);
+    const pub = url.match(/\/RsvpDesign\/[^/]+\/design\/(\d+)\/publish(?:\?|$)/i);
     if (pub && method === 'PUT') {
       srv.publishes.push(Number(pub[1]));
       if (!srv.publishOk) {

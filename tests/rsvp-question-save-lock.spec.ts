@@ -8,6 +8,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { openDesignerV4, type Srv } from './designer-v4-mock';
+import { openQuestionIdeas } from './helpers';
 
 const isNarrow = (page: Page) => (page.viewportSize()?.width ?? 0) < 768;
 const creates = (s: Srv) => s.questionWrites.filter((w) => /Create/i.test(w.path));
@@ -112,6 +113,7 @@ test.describe('R-008: question save in flight', () => {
   const scope = (page: Page) => (isNarrow(page) ? page.getByTestId('questions-drawer') : page);
   const openQuestions = async (page: Page) => {
     await page.getByTestId('left-tab-questions').click();
+    await openQuestionIdeas(page);
   };
   const chip = (page: Page, label: string) => scope(page).getByRole('button', { name: `+ ${label}` });
   const TRANSPORT = 'Do you need transport to the venue?';
@@ -242,6 +244,7 @@ test.describe('R-008: question save in flight', () => {
     await expect(drawer.getByLabel('Question text')).toBeDisabled();
     await expect(drawer.getByRole('button', { name: 'Creating…' })).toBeDisabled();
     await expect(drawer.getByRole('button', { name: 'Hide old question' })).toBeDisabled();
+    await openQuestionIdeas(page);
     await expect(drawer.getByRole('button', { name: '+ Parking' })).toBeDisabled();
     await drawer.getByRole('button', { name: 'Creating…' }).click({ force: true }).catch(() => undefined);
     await page.waitForTimeout(200);
@@ -257,6 +260,7 @@ test.describe('R-008: question save in flight', () => {
     await expect(page.getByLabel('Question text')).toBeEnabled();
     await expect(page.getByLabel('Question text')).toHaveValue('Any allergies, please?');
     await expect(page.getByRole('button', { name: 'Create replacement' })).toBeEnabled();
+    await openQuestionIdeas(page);
     await expect(chip(page, 'Parking')).toBeEnabled();
     expect(hits).toHaveLength(1);
     expect(s.questions.map((x) => x.text)).not.toContain('Any allergies, please?');

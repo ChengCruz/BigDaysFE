@@ -22,6 +22,7 @@
 // No API changes: this reads the same endpoints the planner pages already use
 // and joins them client-side on Guest.rsvpId.
 
+import { ExternalLinkIcon } from "@heroicons/react/solid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
@@ -44,6 +45,8 @@ import { RsvpFormModal } from "../../molecules/RsvpFormModal";
 import QrStatusBadge from "../../molecules/QrStatusBadge";
 
 import { useRsvpDesign } from "../../../api/hooks/useRsvpDesignApi";
+import { MoveToNewDesigner } from "../../organisms/MoveToNewDesigner";
+import { designerBuiltIn, designerQuestions, questionsInDesigner, questionsLine } from "../../../utils/questionsHome";
 import { useQuestionsLiveSync } from "../../../api/hooks/useFormFieldsApi";
 import { useEventContext } from "../../../context/EventContext";
 import { useAuth } from "../../../api/hooks/useAuth";
@@ -153,6 +156,7 @@ export default function CoupleGuestsPage() {
     isLoading: designLoading,
     isError: designError,
   } = useRsvpDesign(eventId ?? "");
+  const inDesigner = questionsInDesigner(event);
   // Questions are edited in another tab (the designer) or another page; refetch
   // them, the design and the internal template when that happens or on focus.
   useQuestionsLiveSync(eventId ?? undefined);
@@ -378,7 +382,7 @@ export default function CoupleGuestsPage() {
               rel="noopener noreferrer"
               className="text-[13px] font-semibold text-text hover:underline"
             >
-              Design invite ↗
+              Design invite {inDesigner ? <ExternalLinkIcon className="ml-1 inline h-3.5 w-3.5 opacity-50" /> : "↗"}
             </a>
             <span className={`text-[10.5px] font-semibold ${invitation.tone}`}>{invitation.label}</span>
             <span className="text-[10.5px] text-text/40">Opens in a new tab</span>
@@ -429,6 +433,18 @@ export default function CoupleGuestsPage() {
             </span>
           </div>
         ) : (
+          inDesigner ? (
+          <a
+            href={designerQuestions(eventId)} target="_blank" rel="noopener noreferrer"
+            className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-primary/15
+                       bg-white px-3 py-2.5 text-left transition-colors hover:border-primary/40"
+          >
+            <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">Optional</span>
+            <span className="text-[13px] font-semibold text-text">Questions<ExternalLinkIcon className="ml-1 inline h-3.5 w-3.5 opacity-50" /></span>
+            <span className="text-[10.5px] text-text/60">{formFieldsLoading ? " " : (questionsLine(formFields) ?? "Basic RSVP only")}</span>
+            <span className="text-[10.5px] text-text/40">Opens in the designer</span>
+          </a>
+          ) : (
           <button
             type="button"
             onClick={() => navigate("/app/form-fields")}
@@ -444,8 +460,21 @@ export default function CoupleGuestsPage() {
               <span className="text-[10.5px] text-primary">Add optional questions</span>
             )}
           </button>
+          )
         )}
 
+        {inDesigner ? (
+          <a
+            href={designerBuiltIn(eventId)} target="_blank" rel="noopener noreferrer"
+            className="flex min-w-[128px] flex-1 flex-col gap-0.5 rounded-xl border border-primary/15
+                       bg-white px-3 py-2.5 text-left transition-colors hover:border-primary/40"
+          >
+            <span className="text-[9.5px] font-extrabold uppercase tracking-widest text-text/40">Built in</span>
+            <span className="text-[13px] font-semibold text-text">Guest details<ExternalLinkIcon className="ml-1 inline h-3.5 w-3.5 opacity-50" /></span>
+            <span className="text-[10.5px] text-text/60">Name, contact &amp; attendance</span>
+            <span className="text-[10.5px] text-text/40">Opens in the designer</span>
+          </a>
+        ) : (
         <button
           type="button"
           onClick={() => navigate("/app/form-fields")}
@@ -458,6 +487,7 @@ export default function CoupleGuestsPage() {
           <span className="text-[13px] font-semibold text-text">Guest details</span>
           <span className="text-[10.5px] text-text/40">Name, contact &amp; attendance</span>
         </button>
+        )}
 
         <button
           type="button"
@@ -472,6 +502,8 @@ export default function CoupleGuestsPage() {
           <span className="text-[10.5px] text-text/55">{repliesLine}</span>
         </button>
       </div>
+
+      <MoveToNewDesigner key={eventId} variant="card" eventId={eventId} event={event} replyCount={rsvps.length} questionCount={formFields.length} />
 
       <p className="-mt-3 text-[12px] text-text/55">
         Main path: Design invite → Preview → Publish &amp; Share → Replies. Preview and publish happen in the designer.

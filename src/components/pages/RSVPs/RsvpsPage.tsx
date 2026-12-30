@@ -2,7 +2,7 @@
 import { PageLoader } from "../../atoms/PageLoader";
 import { ErrorState } from "../../atoms/ErrorState";
 import React, { useState } from "react";
-import { ClipboardListIcon, UserGroupIcon, PencilIcon, TrashIcon } from "@heroicons/react/solid";
+import { ExternalLinkIcon, ClipboardListIcon, UserGroupIcon, PencilIcon, TrashIcon } from "@heroicons/react/solid";
 import {
   useRsvpsApi,
   useCreateRsvp,
@@ -25,6 +25,8 @@ import { useEventContext } from "../../../context/EventContext";
 import { useAuth } from "../../../api/hooks/useAuth";
 import { useQueryClient } from "@tanstack/react-query";
 import { NoEventsState } from "../../molecules/NoEventsState";
+import { MoveToNewDesigner } from "../../organisms/MoveToNewDesigner";
+import { designerQuestions, questionsInDesigner, questionsLine } from "../../../utils/questionsHome";
 import { StatsCard } from "../../atoms/StatsCard";
 import { buildRsvpRows } from "../../../utils/rsvpExport";
 import { downloadCsv, downloadXlsx } from "../../../utils/exportUtils";
@@ -41,6 +43,7 @@ export default function RsvpsPage() {
   // Full management list (hidden questions included) so a hidden or deleted
   // question's answer keeps a label instead of vanishing.
   const { data: allQuestions = [] } = useFormFields(eventId ?? undefined);
+  const inDesigner = questionsInDesigner(event);
   const { data: tables = [] } = useTablesApi(eventId!);
   const { data: guests = [] } = useGuestsApi(eventId!);
   const { user } = useAuth();
@@ -131,6 +134,21 @@ export default function RsvpsPage() {
         <StatsCard label="Total Pax" value={totals.pax} variant="success" size="sm" icon={<UserGroupIcon className="w-4 h-4" />} />
         <StatsCard label="Declined (RSVPs)" value={totals.declined} variant="secondary" size="sm" icon={<ClipboardListIcon className="w-4 h-4" />} />
       </div>
+
+      <MoveToNewDesigner key={eventId} variant="strip" className="-mt-2 mb-5" eventId={eventId} event={event} replyCount={rsvps.length} questionCount={allQuestions.length} />
+
+      {inDesigner && (
+        <div data-testid="questions-strip" className="-mt-2 mb-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border border-primary/15 bg-white px-4 py-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-text">What guests are asked</p>
+            <p className="text-[13px] text-text/60">Name, contact and attendance, plus {questionsLine(allQuestions) ?? "no extra questions"}</p>
+          </div>
+          <a href={designerQuestions(eventId)} target="_blank" rel="noopener noreferrer"
+            className="inline-flex min-h-[40px] items-center rounded-lg border border-primary/30 px-3.5 text-sm font-semibold text-primary hover:bg-primary/5">
+            Edit questions<ExternalLinkIcon className="ml-1 inline h-3.5 w-3.5 opacity-60" />
+          </a>
+        </div>
+      )}
 
       {/* ─── FILTERS ──────────────────────────────────────────────────── */}
       <div className="flex flex-col md:flex-row md:items-center gap-3 mb-5">

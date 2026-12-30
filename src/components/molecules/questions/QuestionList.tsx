@@ -10,6 +10,10 @@ export interface QuestionListProps {
   items: FormFieldConfig[];
   /** Hidden rows have no ordering controls. */
   hidden?: boolean;
+  /** Narrow panel: the actions sit under the question, not beside it. */
+  stacked?: boolean;
+  /** Questions guests already answered: only hiding is offered. */
+  answered?: ReadonlySet<string>;
   /** Keys with a request in flight: those rows are disabled (no concurrent writes). */
   busyKeys: ReadonlySet<string>;
   /** Disables every ordering control while a move sequence runs. */
@@ -28,6 +32,8 @@ const btn =
 export function QuestionList({
   items,
   hidden,
+  stacked,
+  answered,
   busyKeys,
   moving,
   readOnly,
@@ -42,12 +48,14 @@ export function QuestionList({
         const key = fieldKey(f);
         const name = f.text || f.label || "Untitled question";
         const rowBusy = busyKeys.has(key);
+        const locked = !!answered?.has(key);
+        const lockedAt = (n: number) => !!items[n] && !!answered?.has(fieldKey(items[n]));
         return (
           <li
             key={key || `${name}-${i}`}
             aria-busy={rowBusy}
             data-question-id={key}
-            className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 transition-colors ${
+            className={`flex ${stacked ? "flex-col gap-1 px-3 pb-1.5 pt-3" : "items-start justify-between gap-3 px-4 py-3"} rounded-xl border transition-colors ${
               hidden ? "border-primary/10 bg-white/60" : "border-primary/15 bg-white"
             } ${rowBusy ? "opacity-60" : ""}`}
           >
@@ -64,18 +72,19 @@ export function QuestionList({
                   {hidden ? "Hidden" : "Active"}
                 </span>
               </p>
+              {locked && !hidden && <p className="mt-1 text-[12px] text-text/65">Already answered. Hide it to stop asking and keep the replies.</p>}
             </div>
 
             {!readOnly && (
-              <div className="flex flex-shrink-0 flex-wrap justify-end gap-0.5">
-                {!hidden && (
+              <div className={`flex flex-shrink-0 flex-wrap gap-0.5 ${stacked ? "-ml-2" : "justify-end"}`}>
+                {!hidden && !locked && (
                   <>
                     <button
                       type="button"
                       className={btn}
                       aria-label={`Move ${name} up`}
                       title="Move up"
-                      disabled={rowBusy || moving || i === 0}
+                      disabled={rowBusy || moving || i === 0 || lockedAt(i - 1)}
                       onClick={() => onMove(f, -1)}
                     >
                       <ArrowUpIcon className="h-4 w-4" />
@@ -85,14 +94,14 @@ export function QuestionList({
                       className={btn}
                       aria-label={`Move ${name} down`}
                       title="Move down"
-                      disabled={rowBusy || moving || i === items.length - 1}
+                      disabled={rowBusy || moving || i === items.length - 1 || lockedAt(i + 1)}
                       onClick={() => onMove(f, 1)}
                     >
                       <ArrowDownIcon className="h-4 w-4" />
                     </button>
                   </>
                 )}
-                <button
+                {!locked && <button
                   type="button"
                   className={btn}
                   aria-label={`Edit ${name}`}
@@ -101,18 +110,19 @@ export function QuestionList({
                   onClick={() => onEdit(f)}
                 >
                   <PencilIcon className="h-4 w-4" />
-                </button>
+                </button>}
                 <button
                   type="button"
-                  className={btn}
+                  className={`${btn} ${locked ? "inline-flex items-center gap-1.5" : ""}`}
                   aria-label={hidden ? `Restore ${name}` : `Hide ${name}`}
                   title={hidden ? "Restore to the invite" : "Hide from the invite"}
                   disabled={rowBusy || moving}
                   onClick={() => onToggle(f)}
                 >
                   {hidden ? <EyeIcon className="h-4 w-4" /> : <EyeOffIcon className="h-4 w-4" />}
+                  {locked && !hidden && <span className="text-[12px] font-semibold">Hide</span>}
                 </button>
-                <button
+                {!locked && <button
                   type="button"
                   className={`${btn} hover:!text-secondary`}
                   aria-label={`Delete ${name}`}
@@ -121,7 +131,7 @@ export function QuestionList({
                   onClick={() => onDelete(f)}
                 >
                   <TrashIcon className="h-4 w-4" />
-                </button>
+                </button>}
               </div>
             )}
           </li>

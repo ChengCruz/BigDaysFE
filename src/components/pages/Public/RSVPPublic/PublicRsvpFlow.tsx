@@ -48,6 +48,17 @@ export function RsvpInvalidScreen({ title }: { title: string }) {
   );
 }
 
+/** The link is right, but the host has nothing published at the moment. */
+export function RsvpUnpublishedScreen() {
+  return (
+    <RsvpStateScreen
+      testId="rsvp-unpublished"
+      title="Invitation temporarily unavailable"
+      message="The host is updating this invitation. Please try this same link again later."
+    />
+  );
+}
+
 export function RsvpLoadErrorScreen({ onRetry }: { onRetry: () => void }) {
   return (
     <RsvpStateScreen

@@ -28,6 +28,7 @@ import { BrandLogo } from "../atoms/BrandLogo";
 import { useEventContext } from "../../context/EventContext";
 import { useAuth } from "../../api/hooks/useAuth";
 import { useTheme } from "../../context/ThemeContext";
+import { questionsInDesigner } from "../../utils/questionsHome";
 import { getRoleLabel } from "../../utils/jwtUtils";
 import { hasUnseenRelease } from "../../utils/whatsNew";
 import { useFeedbackStatus } from "../../api/hooks/useFeedbackApi";
@@ -77,7 +78,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
-  const { eventId } = useEventContext();
+  const { eventId, event } = useEventContext();
   const { user, userRole, logout } = useAuth();
   const { palette, toggle: togglePalette } = useTheme();
   const displayRole = userRole != null ? getRoleLabel(userRole) : null;
@@ -94,7 +95,8 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
     ? [...BASE_LINKS, { ...FEEDBACK_LINK, dot: feedback.pending }]
     : BASE_LINKS;
 
-  const links = baseLinks.map(l =>
+  // On the new designer, questions are edited inside it, so the link would only repeat it.
+  const links = baseLinks.filter(l => !(l.label === "RSVP Questions" && questionsInDesigner(event))).map(l =>
     l.label === "RSVP Questions" && eventId
       ? { ...l, to: `/app/events/${eventId}/form-fields` }
       : l

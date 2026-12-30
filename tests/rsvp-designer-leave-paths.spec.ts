@@ -8,6 +8,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { openDesignerV4 } from './designer-v4-mock';
+import { openQuestionIdeas } from './helpers';
 
 const CANVAS = (page: Page) => page.locator('[data-tour="designer-canvas"]');
 const STATUS = (page: Page) => page.getByTestId('save-status');
@@ -157,6 +158,7 @@ test.describe('replacing a question editor', () => {
     await startQuestion(page, 'Half typed question');
 
     // Another suggestion.
+    await openQuestionIdeas(page);
     await page.getByRole('button', { name: /^\+ / }).first().click();
     const prompt = page.getByTestId('question-switch-prompt');
     await expect(prompt).toBeVisible();
@@ -177,6 +179,7 @@ test.describe('replacing a question editor', () => {
     test.skip(isNarrow(page), 'desktop layout');
     await openDesignerV4(page);
     await page.getByTestId('left-tab-questions').click();
+    await openQuestionIdeas(page);
     await page.getByRole('button', { name: /^\+ / }).first().click();
     await expect(page.getByLabel('Question text')).not.toHaveValue('');
     await page.getByRole('button', { name: /^\+ / }).nth(1).click();

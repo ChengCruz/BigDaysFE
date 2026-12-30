@@ -136,6 +136,8 @@ export const RsvpDesignEndpoints = {
   /** PUT: updates an existing version in place */
   update: (eventGuid: string, version: number) => `/RsvpDesign/${eventGuid}/design/${version}`,
   publish: (eventGuid: string, version: number) => `/RsvpDesign/${eventGuid}/design/${version}/publish`,
+  /** GET: can this event move to the new designer. POST: move it. */
+  designerMove: (eventGuid: string) => `/RsvpDesign/${eventGuid}/designer-move`,
   shareToken: (eventGuid: string, version: number) => `/RsvpDesign/${eventGuid}/design/${version}/share-token`,
 };
 

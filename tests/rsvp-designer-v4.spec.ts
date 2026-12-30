@@ -20,7 +20,7 @@ const SLUG = 'test-wedding';
 const TOOLBAR = (page: Parameters<typeof gotoAuthenticated>[0]) =>
   page.locator('[data-tour="designer-toolbar"]');
 
-const EVENT_WITH_SLUG = { ...MOCK_EVENT, slug: SLUG };
+const EVENT_WITH_SLUG = { ...MOCK_EVENT, slug: SLUG, designerVersion: 4 };
 
 type DesignResponse = {
   rsvpDesignId: number;
@@ -140,7 +140,7 @@ async function mockDesignerV4(
       });
     }
     // Publish PUT: promotes the current draft to the version guests see
-    if (/\/RsvpDesign\/[^/]+\/design\/\d+\/publish$/i.test(url) && method === 'PUT') {
+    if (/\/RsvpDesign\/[^/]+\/design\/\d+\/publish(?:\?|$)/i.test(url) && method === 'PUT') {
       live = { version: currentVersion, headline: currentHeadline };
       return route.fulfill({ status: 200, json: { isSuccess: true, data: true } });
     }

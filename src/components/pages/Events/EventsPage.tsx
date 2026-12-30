@@ -10,6 +10,7 @@ import { EventFormModal } from "../../molecules/EventFormModal";
 import { Button } from "../../atoms/Button";
 import { Outlet, useNavigate, useSearchParams } from "react-router";
 import { useEventContext } from "../../../context/EventContext";
+import { questionsInDesigner } from "../../../utils/questionsHome";
 import { CheckCircleIcon, CheckIcon } from "@heroicons/react/solid";
 import { CalendarIcon, LocationMarkerIcon, ArchiveIcon, PencilIcon, XIcon, RefreshIcon, ArrowRightIcon, TemplateIcon, ClipboardListIcon, ExternalLinkIcon, UserIcon } from "@heroicons/react/solid";
 import { StatsCard } from "../../atoms/StatsCard";
@@ -207,7 +208,7 @@ export default function EventsPage() {
                 <ArrowRightIcon className="w-4 h-4" />
                 Continue planning
               </Button>
-              <div className="grid grid-cols-2 gap-2">
+              <div className={`grid ${questionsInDesigner(activeEvent) ? "grid-cols-1" : "grid-cols-2"} gap-2`}>
                 <a href="/app/rsvps/designer" target="_blank" rel="noopener noreferrer">
                   <Button variant="secondary" className="w-full gap-1.5 !text-sm">
                     <TemplateIcon className="w-3.5 h-3.5 shrink-0" />
@@ -215,10 +216,10 @@ export default function EventsPage() {
                     <ExternalLinkIcon className="w-3 h-3 opacity-50 shrink-0" />
                   </Button>
                 </a>
-                <Button variant="secondary" className="w-full gap-1.5 !text-sm" onClick={() => navigate(`${activeEvent.id}/form-fields`)}>
+                {!questionsInDesigner(activeEvent) && <Button variant="secondary" className="w-full gap-1.5 !text-sm" onClick={() => navigate(`${activeEvent.id}/form-fields`)}>
                   <ClipboardListIcon className="w-3.5 h-3.5 shrink-0" />
                   Questions
-                </Button>
+                </Button>}
               </div>
             </div>
           </div>
@@ -403,14 +404,18 @@ export default function EventsPage() {
                       >
                         <PencilIcon className="h-4 w-4" />
                       </button>
-                      <span className="w-px h-4 bg-gray-200 dark:bg-white/10" />
+                      {!isArchived && !questionsInDesigner(ev) && <><span className="w-px h-4 bg-gray-200 dark:bg-white/10" />
                       <Button
                         variant="ghost"
                         className="!text-sm !px-2.5"
-                        onClick={() => navigate(`${ev.id}/form-fields`)}
+                        onClick={() => {
+                          // The page edits the selected event, so select this row's first.
+                          setEventId(ev.id);
+                          navigate(`${ev.id}/form-fields`);
+                        }}
                       >
                         RSVP Questions
-                      </Button>
+                      </Button></>}
                     </div>
                     <Button
                       onClick={() => {

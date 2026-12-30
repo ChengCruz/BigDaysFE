@@ -7,7 +7,7 @@ import { expect, type Page, type Route } from '@playwright/test';
 import { MOCK_EVENT, MOCK_EVENT_GUID, gotoAuthenticated } from './helpers';
 
 export const SLUG = 'test-wedding';
-export const EVENT_WITH_SLUG = { ...MOCK_EVENT, slug: SLUG };
+export const EVENT_WITH_SLUG = { ...MOCK_EVENT, slug: SLUG, designerVersion: 4 };
 
 export type Block = Record<string, unknown>;
 export type Q = {
