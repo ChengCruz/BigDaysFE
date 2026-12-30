@@ -1,8 +1,6 @@
 // src/components/pages/Checklist/ChecklistItemFormModal.tsx
-import { useState, useEffect } from "react";
-import { Modal } from "../../molecules/Modal";
-import { FormField } from "../../molecules/FormField";
-import { Button } from "../../atoms/Button";
+import { useState } from "react";
+import { StudioButton, StudioDialog } from "../../studio/Studio";
 import {
   useCreateChecklistItem,
   useUpdateChecklistItem,
@@ -12,44 +10,27 @@ import {
 import toast from "react-hot-toast";
 
 interface ChecklistItemFormModalProps {
-  isOpen: boolean;
   onClose: () => void;
   eventGuid: string;
   initialData?: ChecklistItem;
 }
 
-export function ChecklistItemFormModal({
-  isOpen,
-  onClose,
-  eventGuid,
-  initialData,
-}: ChecklistItemFormModalProps) {
+/** Render it only while open: the fields start from initialData on mount. */
+export function ChecklistItemFormModal({ onClose, eventGuid, initialData }: ChecklistItemFormModalProps) {
   const isEdit = !!initialData;
   const createItem = useCreateChecklistItem(eventGuid);
   const updateItem = useUpdateChecklistItem(eventGuid);
 
-  const [title, setTitle] = useState("");
-  const [category, setCategory] = useState("");
-  const [dueDate, setDueDate] = useState("");
-  const [notes, setNotes] = useState("");
+  const [title, setTitle] = useState(initialData?.title ?? "");
+  const [category, setCategory] = useState(initialData?.category ?? "");
+  const [dueDate, setDueDate] = useState(initialData?.dueDate?.split("T")[0] ?? "");
+  const [notes, setNotes] = useState(initialData?.notes ?? "");
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (isOpen) {
-      setTitle(initialData?.title ?? "");
-      setCategory(initialData?.category ?? "");
-      setDueDate(
-        initialData?.dueDate
-          ? initialData.dueDate.split("T")[0]
-          : ""
-      );
-      setNotes(initialData?.notes ?? "");
-      setError(null);
-    }
-  }, [isOpen, initialData]);
+  const isPending = createItem.isPending || updateItem.isPending;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isPending) return;
     setError(null);
 
     if (!title.trim()) {
@@ -57,27 +38,19 @@ export function ChecklistItemFormModal({
       return;
     }
 
+    const fields = {
+      title: title.trim(),
+      category: category || null,
+      dueDate: dueDate || null,
+      notes: notes.trim() || null,
+    };
     try {
-      if (isEdit) {
-        await updateItem.mutateAsync({
-          id: initialData!.id,
-          title: title.trim(),
-          isCompleted: initialData!.isCompleted,
-          category: category || null,
-          dueDate: dueDate || null,
-          notes: notes.trim() || null,
-        });
-        toast.success("Item updated.");
+      if (initialData) {
+        await updateItem.mutateAsync({ id: initialData.id, isCompleted: initialData.isCompleted, ...fields });
+        toast.success("Task updated.");
       } else {
-        await createItem.mutateAsync({
-          eventGuid,
-          title: title.trim(),
-          category: category || null,
-          dueDate: dueDate || null,
-          notes: notes.trim() || null,
-          sortOrder: 0,
-        });
-        toast.success("Item added.");
+        await createItem.mutateAsync({ eventGuid, sortOrder: 0, ...fields });
+        toast.success("Task added.");
       }
       onClose();
     } catch {
@@ -85,34 +58,22 @@ export function ChecklistItemFormModal({
     }
   };
 
-  const isPending = createItem.isPending || updateItem.isPending;
-
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title={isEdit ? "Edit Item" : "Add Checklist Item"}
-      className="max-w-md"
-    >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <FormField
-          label="Title"
-          type="text"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="e.g. Book the venue"
-          required
-        />
-
-        <div className="space-y-1">
-          <label className="block text-sm font-medium text-text dark:text-white">
-            Category
-          </label>
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="w-full rounded-lg border border-gray-300 dark:border-white/10 bg-white dark:bg-accent text-text dark:text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
-          >
+    <StudioDialog title={isEdit ? "Edit task" : "Add task"} onClose={onClose} busy={isPending}>
+      <form onSubmit={handleSubmit} className="st-stack">
+        <label className="st-field">
+          Task
+          <input
+            className="st-input"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Book the venue"
+            required
+          />
+        </label>
+        <label className="st-field">
+          Category
+          <select className="st-input" value={category} onChange={(e) => setCategory(e.target.value)}>
             <option value="">No category</option>
             {CHECKLIST_CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -120,39 +81,32 @@ export function ChecklistItemFormModal({
               </option>
             ))}
           </select>
-        </div>
-
-        <FormField
-          label="Due Date"
-          type="date"
-          value={dueDate}
-          onChange={(e) => setDueDate(e.target.value)}
-        />
-
-        <div className="space-y-1">
-          <label className="block text-sm font-medium text-text dark:text-white">
-            Notes
-          </label>
+        </label>
+        <label className="st-field">
+          Due date
+          <input type="date" className="st-input" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
+        </label>
+        <label className="st-field">
+          Notes
           <textarea
+            className="st-input resize-none"
+            rows={3}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Optional details…"
-            rows={3}
-            className="w-full rounded-lg border border-gray-300 dark:border-white/10 bg-white dark:bg-accent text-text dark:text-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
           />
-        </div>
+        </label>
 
-        {error && <p className="text-red-500 dark:text-red-400 text-sm">{error}</p>}
+        {error && (
+          <p role="alert" className="text-[#902f20]">
+            {error}
+          </p>
+        )}
 
-        <div className="flex gap-3 pt-1">
-          <Button type="button" variant="secondary" onClick={onClose} className="flex-1">
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={isPending} className="flex-1">
-            {isPending ? (isEdit ? "Saving…" : "Adding…") : isEdit ? "Save Changes" : "Add Item"}
-          </Button>
-        </div>
+        <StudioButton type="submit" tone="primary" disabled={isPending}>
+          {isPending ? "Saving…" : "Save task"}
+        </StudioButton>
       </form>
-    </Modal>
+    </StudioDialog>
   );
 }

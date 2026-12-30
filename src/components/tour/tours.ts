@@ -476,7 +476,7 @@ export const TOURS: TourDefinition[] = [
         target: '[data-tour="checklist-actions"]',
         title: "Add to-dos",
         content:
-          'Hit "+ Add Item" to create a to-do manually. Or use "Load Starter Checklist" on the empty state to pre-fill a curated set of wedding tasks in one go.',
+          'Hit "+ Add task" to create a to-do. On an empty checklist, "Use starter checklist" fills in a set of wedding tasks in one go.',
         placement: "bottom",
       },
       {
@@ -484,21 +484,21 @@ export const TOURS: TourDefinition[] = [
         target: '[data-tour="checklist-stats"]',
         title: "Progress at a glance",
         content:
-          "See how many items are total, done and still remaining. The progress bar beneath shows your overall completion percentage.",
+          "See how many tasks are done and how many are left.",
       },
       {
         ...commonStepProps,
         target: '[data-tour="checklist-filters"]',
         title: "Filter by category",
         content:
-          "Tap a category pill to focus on just that area: Venue, Catering, Attire, Photography and more. Only categories that have items show up here.",
+          "Pick a category to focus on just that area. Only categories that have tasks show up here.",
       },
       {
         ...commonStepProps,
         target: '[data-tour="checklist-list"]',
         title: "Tick items off",
         content:
-          "Click the circle on any item to mark it done (or undo it). Use the pencil to edit details like due dates and notes, or the trash to remove it.",
+          "Click the circle to mark a task done (or undo it). Overdue tasks come first and finished ones fold away under Done. Use ••• to edit or delete a task.",
       },
     ],
   },

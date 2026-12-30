@@ -92,11 +92,11 @@ the desktop rail and the mobile tab bar.
 
 | Tab | Route | Absorbs |
 |---|---|---|
-| **Home** | `/app/dashboard` | `/app/dashboard`, `/app/checklist`, `/app/events` |
+| **Home** | `/app/dashboard` | `/app/dashboard`, `/app/events` |
 | **Guests** | `/app/guests` | `/app/guests`, `/app/rsvps`, `/app/form-fields`, designer (new tab) |
 | **Seating** | `/app/tables/v3` | all of `/app/tables/*` |
 | **Money** | `/app/budget` | `/app/budget` + gifts |
-| **Big Day** | `/app/checkin` | `/app/checkin`, `/app/crew` |
+| **Big Day** | `/app/checkin` | `/app/checkin`, `/app/crew`, `/app/checklist` |
 
 Moved out of the tabs into the **rail footer** (and mirrored in the avatar menu on
 mobile):

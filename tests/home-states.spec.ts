@@ -165,12 +165,12 @@ test.describe('H02 failed writes are issued once per action', () => {
     });
     await page.reload();
     await page.waitForLoadState('networkidle');
-    await page.getByRole('button', { name: /\+ Add Item/ }).first().click();
+    await page.getByRole('button', { name: '+ Add task' }).click();
     await page.getByPlaceholder('e.g. Book the venue').fill('Book the florist');
     const title = page.getByPlaceholder('e.g. Book the venue');
-    await page.getByRole('button', { name: 'Add Item', exact: true }).click();
-    // While the request is in flight the submit button is disabled ("Adding…"); Enter must not re-submit.
-    await expect(page.getByRole('button', { name: /Adding/ })).toBeDisabled();
+    await page.getByRole('button', { name: 'Save task' }).click();
+    // While the request is in flight the submit button is disabled ("Saving…"); Enter must not re-submit.
+    await expect(page.getByRole('button', { name: /Saving/ })).toBeDisabled();
     await title.press('Enter');
     await title.press('Enter');
     await expect.poll(() => posts.length).toBeGreaterThanOrEqual(1);
