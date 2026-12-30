@@ -1,5 +1,6 @@
 /* src/index.css */
 @import "tailwindcss";
+@import "./components/studio/studio.css" layer(components);
 
 /* 1. Match your .dark class for all dark: utilities (legacy; palette switch
    now uses .slate at :root; dark mode is no longer toggled). */

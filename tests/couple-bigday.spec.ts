@@ -2,8 +2,8 @@
  * Couple-mode Big Day (CoupleBigDayPage).
  *
  * The point of this file is reachability. `coupleSections.ts` maps /app/crew to
- * the Big Day tab, but the tab navigates to /app/checkin, so the helpers row on
- * this page is the ONLY path to crew in couple mode (docs/COUPLE_MODE.md). It
+ * the Big Day tab, but the tab navigates to /app/checkin, so the helpers link on
+ * this page (preparation view, and the check-in Menu) is the ONLY path to crew in couple mode (docs/COUPLE_MODE.md). It
  * used to be a rail-footer link; these tests hold both halves of that move.
  *
  * If someone drops the row, test 4 fails. If someone re-adds the footer link
@@ -38,12 +38,14 @@ async function mockCrew(page: Page, crew: typeof CREW | []) {
   });
 }
 
-const helpersRow = (page: Page) => page.getByRole('link', { name: /Your helpers/i });
+const helpersRow = (page: Page) => page.getByRole('link', { name: /Manage helpers/i });
+const menu = (page: Page) => page.getByRole('button', { name: 'Menu', exact: true });
+const prepare = (page: Page) => page.getByRole('heading', { name: 'Prepare for check-in' });
 
 test.describe('Couple mode: Big Day', () => {
-  test('shows the helpers row above the scanner, counting only active helpers', async ({ page }) => {
+  test('preparation shows the helpers link, counting only active helpers', async ({ page }) => {
     await forceCoupleMode(page);
-    await gotoAuthenticatedAsMember(page, '/app/checkin');
+    await gotoAuthenticatedAsMember(page, '/app/checkin?view=ready');
     await mockCrew(page, CREW);
     await page.reload();
     await page.waitForLoadState('networkidle');
@@ -52,29 +54,32 @@ test.describe('Couple mode: Big Day', () => {
     await expect(row).toBeVisible();
     // 3 helpers, 1 switched off.
     await expect(row).toContainText('2 people can scan guests in on the day');
-    await expect(row).toContainText('Manage');
 
-    // The scanner itself is still CheckInPage, rendered unchanged below the row.
-    await expect(page.getByRole('heading', { name: 'Guest Check-in' })).toBeVisible();
+    await page.getByRole('button', { name: 'Start live check-in' }).click();
+    await expect(page.getByTestId('checkin-stats')).toBeVisible();
+    await menu(page).click();
+    await expect(page.getByRole('dialog')).toContainText('2 people can scan guests in on the day');
+    await page.getByRole('dialog').getByRole('button', { name: 'Get ready' }).click();
+    await expect(prepare(page)).toBeVisible();
   });
 
   test('says so plainly when there are no helpers', async ({ page }) => {
     await forceCoupleMode(page);
-    await gotoAuthenticatedAsMember(page, '/app/checkin');
+    await gotoAuthenticatedAsMember(page, '/app/checkin?view=ready');
 
     const row = helpersRow(page);
     await expect(row).toBeVisible();
     await expect(row).toContainText("you'll be checking guests in on your own");
-    await expect(row).toContainText('Add helpers');
   });
 
-  test('the row is the way into /app/crew', async ({ page }) => {
+  test('the check-in Menu is a way into /app/crew', async ({ page }) => {
     await forceCoupleMode(page);
-    await gotoAuthenticatedAsMember(page, '/app/checkin');
+    await gotoAuthenticatedAsMember(page, '/app/checkin?view=checkin');
 
-    await helpersRow(page).click();
+    await menu(page).click();
+    await page.getByRole('link', { name: 'Helpers' }).click();
     await page.waitForURL(/\/app\/crew/);
-    await expect(page.getByRole('heading', { name: 'Crew' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Helpers', exact: true })).toBeVisible();
   });
 
   test('the shell no longer offers helpers, so the row is the only path', async ({ page }) => {
@@ -83,19 +88,20 @@ test.describe('Couple mode: Big Day', () => {
 
     // Rail footer (desktop) and everything else on Home.
     await expect(page.locator('a[href="/app/crew"]')).toHaveCount(0);
-    await expect(page.getByText('Your helpers')).toHaveCount(0);
+    await expect(page.getByText('Manage helpers')).toHaveCount(0);
 
     // Avatar menu: the mobile mirror of the rail footer.
     await page.getByLabel('Account').click();
     await expect(page.getByRole('button', { name: 'Your account' })).toBeVisible();
-    await expect(page.getByText('Your helpers')).toHaveCount(0);
+    await expect(page.getByText('Manage helpers')).toHaveCount(0);
   });
 
   test('planner mode gets the bare scanner', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('uiMode', 'planner'));
     await gotoAuthenticated(page, '/app/checkin');
 
-    await expect(page.getByRole('heading', { name: 'Guest Check-in' })).toBeVisible();
+    await expect(page.getByTestId('checkin-stats')).toBeVisible();
+    await expect(menu(page)).toHaveCount(0);
     await expect(helpersRow(page)).toHaveCount(0);
   });
 
@@ -110,8 +116,10 @@ test.describe('Couple mode: Big Day', () => {
       MOCK_EVENT_GUID
     );
     await gotoAuthenticatedAsStaff(page, '/app/checkin');
+    await page.getByRole('button', { name: 'Start live check-in' }).click();
 
-    await expect(page.getByRole('heading', { name: 'Guest Check-in' })).toBeVisible();
+    await expect(page.getByTestId('checkin-stats')).toBeVisible();
+    await expect(menu(page)).toHaveCount(0);
     await expect(helpersRow(page)).toHaveCount(0);
   });
 });

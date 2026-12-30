@@ -1,22 +1,18 @@
 // src/components/molecules/ChecklistPanel.tsx
 //
 // The event's real checklist, tickable in place. Couple Home shows the next few
-// open tasks; Big Day's "Get ready" shows all of them. Adding, editing and
-// deleting stay on /app/checklist, which this links to.
+// open tasks; Big Day's "Get ready" shows all of them, finished ones folded
+// away. Adding, editing and deleting stay on /app/checklist, which this links to.
 
 import { Link } from "react-router";
 import toast from "react-hot-toast";
 import { ArrowRightIcon } from "@heroicons/react/solid";
 
 import { Button } from "../atoms/Button";
-import {
-  useChecklistApi,
-  useSeedChecklist,
-  useUpdateChecklistItem,
-  type ChecklistItem,
-} from "../../api/hooks/useChecklistApi";
+import { useChecklistApi, useSeedChecklist, type ChecklistItem } from "../../api/hooks/useChecklistApi";
 import type { ChecklistStats } from "../../types/dashboard";
-import { daysUntilEvent, formatEventDate } from "../../utils/eventUtils";
+import { TaskRow } from "../pages/Checklist/TaskRow";
+import { splitTasks, useToggleTask } from "../pages/Checklist/checklistTasks";
 
 export interface ChecklistProgress {
   done: number;
@@ -58,34 +54,24 @@ interface ChecklistPanelProps {
   eventId: string;
   /** Dashboard counts, used until the list itself has loaded. */
   stats?: ChecklistStats;
-  /** Most open tasks to list. Omit for all of them, finished ones included. */
+  /** Most open tasks to list. Omit for all of them, plus the finished ones. */
   limit?: number;
 }
 
 export function ChecklistPanel({ eventId, stats, limit }: ChecklistPanelProps) {
   const { data: items, isLoading, isError, refetch } = useChecklistApi(eventId);
-  const update = useUpdateChecklistItem(eventId);
+  const { toggle, busy } = useToggleTask(eventId);
   const seed = useSeedChecklist(eventId);
 
   const list = Array.isArray(items) ? items : undefined;
   const progress = checklistProgress(list, stats);
-  const open = (list ?? []).filter((i) => !i.isCompleted);
-  const finished = (list ?? []).filter((i) => i.isCompleted);
-  const rows = limit === undefined ? [...open, ...finished] : open.slice(0, limit);
+  const { outstanding, done } = splitTasks(list ?? []);
+  const rows = outstanding.slice(0, limit);
   const remaining = progress ? progress.total - progress.done : 0;
 
-  const toggle = (item: ChecklistItem) =>
-    update.mutate(
-      {
-        id: item.id,
-        title: item.title,
-        isCompleted: !item.isCompleted,
-        category: item.category,
-        dueDate: item.dueDate,
-        notes: item.notes,
-      },
-      { onError: () => toast.error("Couldn’t update that task. Please try again.") }
-    );
+  const row = (item: ChecklistItem) => (
+    <TaskRow key={item.id} item={item} busy={busy.has(item.id)} onToggle={() => void toggle(item)} />
+  );
 
   return (
     <section
@@ -165,42 +151,15 @@ export function ChecklistPanel({ eventId, stats, limit }: ChecklistPanelProps) {
         </div>
       ) : (
         <>
-          {rows.length > 0 && (
-            <ul className="mt-2 divide-y divide-primary/10">
-              {rows.map((item) => {
-                const left = item.isCompleted ? null : daysUntilEvent(item.dueDate);
-                return (
-                  <li key={item.id}>
-                    <label className="flex min-h-11 cursor-pointer items-center gap-3 py-2.5 text-[13.5px]">
-                      <input
-                        type="checkbox"
-                        checked={item.isCompleted}
-                        disabled={update.isPending && update.variables?.id === item.id}
-                        onChange={() => toggle(item)}
-                        className="h-[18px] w-[18px] flex-shrink-0 accent-button"
-                      />
-                      <span
-                        className={`min-w-0 flex-1 break-words ${
-                          item.isCompleted ? "text-text/55 line-through" : "text-text"
-                        }`}
-                      >
-                        {item.title}
-                      </span>
-                      {left !== null && (
-                        <span
-                          className={`flex-shrink-0 text-[11.5px] ${
-                            left < 0 ? "font-semibold text-red-700" : "text-text/60"
-                          }`}
-                        >
-                          {left < 0 ? "Was due" : "Due"} {formatEventDate(item.dueDate)}
-                        </span>
-                      )}
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          <div className="studio">
+            {rows.length > 0 && <ul className="mt-2">{rows.map(row)}</ul>}
+            {limit === undefined && done.length > 0 && (
+              <details className="st-details">
+                <summary>Done ({done.length})</summary>
+                <ul>{done.map(row)}</ul>
+              </details>
+            )}
+          </div>
           <Link
             to="/app/checklist"
             className="mt-2 inline-flex items-center gap-2 rounded-lg py-2 text-[13px] font-semibold text-button hover:underline"

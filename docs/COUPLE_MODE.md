@@ -92,11 +92,11 @@ the desktop rail and the mobile tab bar.
 
 | Tab | Route | Absorbs |
 |---|---|---|
-| **Home** | `/app/dashboard` | `/app/dashboard`, `/app/checklist`, `/app/events` |
+| **Home** | `/app/dashboard` | `/app/dashboard`, `/app/events` |
 | **Guests** | `/app/guests` | `/app/guests`, `/app/rsvps`, `/app/form-fields`, designer (new tab) |
 | **Seating** | `/app/tables/v3` | all of `/app/tables/*` |
 | **Money** | `/app/budget` | `/app/budget` + gifts |
-| **Big Day** | `/app/checkin` | `/app/checkin`, `/app/crew` |
+| **Big Day** | `/app/checkin` | `/app/checkin`, `/app/crew`, `/app/checklist` |
 
 Moved out of the tabs into the **rail footer** (and mirrored in the avatar menu on
 mobile):
@@ -113,7 +113,8 @@ Plus the palette toggle and sign out. The view switch is in the header.
 ### Crew lives in Big Day, not in the footer
 
 `/app/crew` ("Your helpers") was originally a third footer link. It is now reached
-from a row at the top of the Big Day tab (`CoupleBigDayPage`). Three reasons:
+from the Big Day tab (`CoupleBigDayPage`): "Manage helpers" in the preparation view
+and "Helpers" in the check-in Menu. Three reasons:
 
 1. **The shell already claimed it.** `sectionForPath` maps `/app/crew` → Big Day, so
    standing on crew lit the Big Day tab — but tapping Big Day went to `/app/checkin`,
@@ -124,7 +125,7 @@ from a row at the top of the Big Day tab (`CoupleBigDayPage`). Three reasons:
 3. **Mobile had no rail**, so helpers sat in the avatar dropdown next to sign-out,
    which is not where anyone looks for "who's scanning at the door".
 
-> **That row is now the only path to `/app/crew` in couple mode.** `CrewPage` itself
+> **Those two links are the only path to `/app/crew` in couple mode.** `CrewPage` itself
 > is unchanged and has no couple treatment. If you rework `CoupleBigDayPage`, keep a
 > link to crew or the page becomes unreachable.
 
@@ -137,15 +138,13 @@ list. Helpers don't manage helpers.
 
 `CoupleBigDayPage` has two views on the one `/app/checkin` route:
 
-| When | Opens on | Second tab |
+| When | Opens on | The other view |
 |---|---|---|
-| Before the day | **Get ready**: checklist, practise check-in, printable check-in sheet, floor plan | Check-in |
-| On the day | **Check-in**: the unchanged `CheckInPage` scanner | Get ready |
-| After the day | **Attendance**: the same `CheckInPage` | Get ready |
+| Before the day | **Prepare for check-in**: helpers, guest list, checklist, practice, check-in sheet, floor plan | Start live check-in |
+| On the day and after | **Check-in**: the shared `CheckInPage` | Menu, Get ready |
 
-A tap on a tab is kept in the URL (`?view=ready` or `?view=checkin`), so a refresh
-at the door stays on the scanner. The helpers row sits above both tabs. The demo
-always opens on check-in.
+The choice is kept in the URL (`?view=ready` or `?view=checkin`), so a refresh at
+the door stays on the scanner. The demo always opens on check-in.
 
 > **Prefix matching.** `sectionForPath()` matches on path *prefix*, deliberately the
 > opposite of the planner sidebar's `end: true` NavLinks. A couple on

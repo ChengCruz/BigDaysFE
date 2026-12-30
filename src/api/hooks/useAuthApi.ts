@@ -137,8 +137,9 @@ export function useAuthApi() {
 export function useCrewLogin() {
   const qc = useQueryClient();
   return useMutation<AuthResponse, Error, CrewLoginPayload>({
+    // Public: a wrong PIN answers 401, which must show here and not send crew to the admin sign-in.
     mutationFn: (data: CrewLoginPayload) =>
-      client.post<{ data: AuthResponse }>(CrewEndpoints.login, data).then(r => r.data.data),
+      client.post<{ data: AuthResponse }>(CrewEndpoints.login, data, { public: true }).then(r => r.data.data),
     onSuccess: (data) => {
       tokenStore.set(data.accessToken);
       crewTokenStore.set(data.accessToken);

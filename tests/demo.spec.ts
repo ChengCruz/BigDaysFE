@@ -67,12 +67,11 @@ test.describe('Demo mode', () => {
   test('counts people as a pax sum and parties as a row count', async ({ page }) => {
     await enterDemo(page);
     const body = page.locator('body');
-    // "People coming" is the one genuine head count on the page: SUM(pax).
-    await expect(body).toContainText(/PEOPLE COMING/i);
-    await expect(body).toContainText(String(SEEDED_TOTAL_PAX));
+    // "Seats needed" is a head count: SUM(pax).
+    await expect(page.getByTestId('guest-stats')).toContainText(`${SEEDED_TOTAL_PAX}Seats needed`);
     // 10 RSVPs replied, of which 1 declined and so has no guest row.
-    await expect(body).toContainText(/REPLIES/i);
-    await expect(body).toContainText(/Not coming/i);
+    await expect(page.getByTestId('guest-stats')).toContainText('10Replies');
+    await expect(body).toContainText('1 declined');
   });
 
   test('seating speaks in seats and reports capacity from the seed', async ({ page }) => {
@@ -132,7 +131,7 @@ test.describe('Demo mode', () => {
     await enterDemo(page);
     await page.goto('/app/checkin');
     // 9 guest rows to check in, carrying 27 people between them.
-    await expect(page.getByText('0 / 9')).toBeVisible();
+    await expect(page.getByText('0 / 9 parties')).toBeVisible();
     await expect(page.getByText(/0 \/ 27 pax/)).toBeVisible();
   });
 
@@ -242,6 +241,7 @@ test.describe('Demo mode isolation', () => {
     // sessionStorage, so it could never carry the demo flag. Signup is the
     // honest destination — but it is a one-way door, so it confirms first.
     await enterDemo(page);
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
     await expect(page.getByText(/Free account needed/i)).toBeVisible();
     await page.getByRole('button', { name: /Design invite/i }).click();
     await expect(page.getByText(/Create a free account to design your invite/i)).toBeVisible();
@@ -325,7 +325,8 @@ test.describe('Demo gates', () => {
 
   test('Design invite asks before it ejects you from the demo', async ({ page }) => {
     await enterDemo(page);
-    await page.getByText(/Design invite/i).first().click();
+    await page.getByRole('button', { name: /Manage invitation|Design invitation|Open designer/ }).click();
+    await page.getByRole('button', { name: /Design invite/i }).click();
 
     await expect(page.getByText(/Create a free account to design your invite/i)).toBeVisible();
     // Declining leaves the visitor exactly where they were, demo flag intact.
@@ -365,12 +366,13 @@ test.describe('Demo gates', () => {
   test('manual check-in raises the same gate as the camera', async ({ page }) => {
     await enterDemo(page);
     await page.goto('/app/checkin');
-    // No QR tokens are seeded, so every row offers the force-a-pass fallback.
-    await page.getByRole('button', { name: /No QR/i }).first().click();
+    // No QR tokens are seeded, so every row offers the check-in without a QR.
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await page.getByRole('button', { name: 'Check in without QR' }).first().click();
     await expect(page.getByText(/Create a free account to check guests in/i)).toBeVisible();
     // Nobody was checked in behind the gate.
     await page.getByRole('button', { name: /Keep looking around/i }).click();
-    await expect(page.getByText('0 / 9')).toBeVisible();
+    await expect(page.getByText('0 / 9 parties')).toBeVisible();
   });
 
   test('crew are seeded so Big Day is not an empty page', async ({ page }) => {

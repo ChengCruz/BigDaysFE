@@ -57,7 +57,6 @@ export const TablesEndpoints = {
 export const GuestEndpoints = {
   all: (id: string) => `/Guest/ByEvent/${id}`,
   byTable: (tableId: string) => `/Guest/ByTable/${tableId}`,
-  create: "/Guest/Create",
   update: "/Guest/Update",
   assignTable: (guestId: string, tableId: string) => `/Guest/${guestId}/AssignTable/${tableId}`,
   unassignTable: (guestId: string) => `/Guest/${guestId}/UnassignTable`,

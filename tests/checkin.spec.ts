@@ -8,6 +8,17 @@
 import { test, expect } from '@playwright/test';
 import { gotoAuthenticated, mockApi, setMockAuth } from './helpers';
 
+// Headless has no camera: stand in for the scanner library.
+test.beforeEach(async ({ page }) => {
+  await page.route(/html5-qrcode/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/javascript',
+      body: 'export class Html5Qrcode { async start() {} async stop() {} } export default { Html5Qrcode };',
+    }),
+  );
+});
+
 // ── Page render ────────────────────────────────────────────────────────────────
 
 test.describe('CheckIn: Page render', () => {
@@ -15,12 +26,12 @@ test.describe('CheckIn: Page render', () => {
     await gotoAuthenticated(page, '/app/checkin');
   });
 
-  test('shows "Guest Check-in" heading', async ({ page }) => {
-    await expect(page.locator('h1:has-text("Guest Check-in")')).toBeVisible();
+  test('the event name is the heading', async ({ page }) => {
+    await expect(page.getByRole('heading', { level: 1, name: 'Test Wedding' })).toBeVisible();
   });
 
-  test('shows scanner subtitle text', async ({ page }) => {
-    await expect(page.locator('text=Scan QR codes to validate guest arrivals')).toBeVisible();
+  test('shows how to aim the camera', async ({ page }) => {
+    await expect(page.getByText('Centre the QR code inside the square.')).toBeVisible();
   });
 
   test('shows "Ready to scan" idle state by default', async ({ page }) => {
@@ -70,13 +81,14 @@ test.describe('CheckIn: Authenticated access', () => {
   test('navigates to checkin page when authenticated', async ({ page }) => {
     await gotoAuthenticated(page, '/app/checkin');
     await expect(page).toHaveURL(/\/app\/checkin/);
-    await expect(page.locator('h1:has-text("Guest Check-in")')).toBeVisible();
+    await expect(page.getByTestId('checkin-stats')).toBeVisible();
   });
 
   test('checkin page accessible via sidebar navigation', async ({ page }) => {
+    test.skip((page.viewportSize()?.width ?? 0) < 768, 'the sidebar is a drawer on phones');
     await gotoAuthenticated(page, '/app/dashboard');
     await page.click('a[title="Check-in"]');
     await expect(page).toHaveURL(/\/app\/checkin/);
-    await expect(page.locator('h1:has-text("Guest Check-in")')).toBeVisible();
+    await expect(page.getByTestId('checkin-stats')).toBeVisible();
   });
 });

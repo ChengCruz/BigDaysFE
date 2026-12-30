@@ -36,19 +36,19 @@ export function TourProvider({ children }: { children: ReactNode }) {
 
     const tour = findTourForPath(location.pathname);
     sp.delete(TOUR_QUERY_KEY);
-    navigate(
-      { pathname: location.pathname, search: sp.toString() ? `?${sp}` : "" },
-      { replace: true }
-    );
-
-    if (tour) {
-      // Small delay so the destination page has rendered its data-tour targets.
-      const handle = window.setTimeout(() => {
+    // Small delay so the destination page has rendered its data-tour targets.
+    // The query is removed in here too: removing it earlier re-runs this effect, which cancels the timer.
+    const handle = window.setTimeout(() => {
+      navigate(
+        { pathname: location.pathname, search: sp.toString() ? `?${sp}` : "" },
+        { replace: true }
+      );
+      if (tour) {
         setActiveTour(tour);
         setRun(true);
-      }, 300);
-      return () => window.clearTimeout(handle);
-    }
+      }
+    }, 300);
+    return () => window.clearTimeout(handle);
   }, [location.pathname, location.search, navigate]);
 
   const handleEvent: EventHandler = (data) => {

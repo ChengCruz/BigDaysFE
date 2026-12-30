@@ -161,8 +161,8 @@ async function host(page: Page, pax: number): Promise<Host> {
 
 const form = (page: Page) => page.locator('form').filter({ hasText: 'Guest Name' });
 const hostPax = (page: Page) => form(page).getByRole('spinbutton');
-const attending = (page: Page) => form(page).getByRole('radio', { name: 'Attending', exact: true });
-const notAttending = (page: Page) => form(page).getByRole('radio', { name: 'Not attending' });
+const attending = (page: Page) => form(page).getByRole('radio', { name: 'Coming', exact: true });
+const notAttending = (page: Page) => form(page).getByRole('radio', { name: 'Declined' });
 
 async function openEdit(page: Page) {
   await page.evaluate(() => {
@@ -225,7 +225,7 @@ test.describe('host RSVP modal: an explicit Attending / Not attending choice', (
     await attending(page).check();
     await expect(hostPax(page)).toHaveValue('');
     await form(page).getByRole('button', { name: 'Save' }).click();
-    await expect(form(page).getByText('Number of pax is required')).toBeVisible();
+    await expect(form(page).getByText('Enter how many people are coming')).toBeVisible();
     await hostPax(page).fill('0');
     await form(page).getByRole('button', { name: 'Save' }).click();
     await expect(form(page).getByText(ZERO)).toBeVisible();

@@ -87,6 +87,9 @@ export function HelpBubble() {
     setOpen((o) => !o);
   };
 
+  // Nothing may float over the door: the crew are reading results here under time pressure.
+  if (location.pathname === "/app/checkin") return null;
+
   const showHint = hintVisible && !open;
 
   return (

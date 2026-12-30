@@ -1,8 +1,8 @@
 /**
- * RSVPs page tests covering Stat cards, List view, Grid view, Search, Empty states,
+ * RSVPs page tests covering Figures, List view, Grid view, Filters, Search, Empty states,
  * CRUD modals, and API response value verification.
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import {
   gotoAuthenticated,
   mockApi,
@@ -18,27 +18,13 @@ test.describe('RSVPs: Read (list)', () => {
   });
 
   test('shows "RSVPs" page heading', async ({ page }) => {
-    await expect(page.locator('h2:has-text("RSVPs")')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'RSVPs' })).toBeVisible();
   });
 
-  test('shows "Total RSVPs" stat card', async ({ page }) => {
-    await expect(page.locator('text=Total RSVPs')).toBeVisible();
-  });
-
-  test('shows "Total Pax" stat card', async ({ page }) => {
-    await expect(page.locator('text=Total Pax')).toBeVisible();
-  });
-
-  test('Total RSVPs count matches API response (1 RSVP)', async ({ page }) => {
-    // MOCK_RSVP is the single RSVP returned, so stat shows 1
-    const totalCard = page.locator('text=Total RSVPs').locator('../..');
-    await expect(totalCard.locator('text=1')).toBeVisible();
-  });
-
-  test('Total Pax count matches API response (noOfPax=3)', async ({ page }) => {
-    // MOCK_RSVP.noOfPax = 3
-    const paxCard = page.locator('text=Total Pax').locator('../..');
-    await expect(paxCard.locator(`text=${MOCK_RSVP.noOfPax}`)).toBeVisible();
+  test('figures: replies is a row count, people coming a pax sum (noOfPax=3)', async ({ page }) => {
+    await expect(page.locator('[data-tour="rsvps-stats"] .st-metrics > div')).toContainText([
+      '1Replies', `${MOCK_RSVP.noOfPax}People coming`, '0Declined',
+    ]);
   });
 
   test('guest name from API appears in list', async ({ page }) => {
@@ -53,8 +39,9 @@ test.describe('RSVPs: Read (list)', () => {
     await expect(page.locator(`text=${MOCK_RSVP.noOfPax}`).first()).toBeVisible();
   });
 
-  test('remarks from API appears in list', async ({ page }) => {
-    await expect(page.locator(`text=${MOCK_RSVP.remarks}`).first()).toBeVisible();
+  test('remarks from API appear when the row is opened', async ({ page }) => {
+    await page.getByRole('button', { name: new RegExp(MOCK_RSVP.guestName) }).click();
+    await expect(page.getByText(MOCK_RSVP.remarks)).toBeVisible();
   });
 
   test('"+ New RSVP" button is visible', async ({ page }) => {
@@ -67,54 +54,72 @@ test.describe('RSVPs: Read (list)', () => {
     await expect(importBtn).toBeEnabled();
   });
 
-  test('"Export" button is disabled with "Soon" badge', async ({ page }) => {
-    const exportBtn = page.locator('button:has-text("Export")');
-    await expect(exportBtn).toBeVisible();
-    await expect(exportBtn).toBeDisabled();
+  test('"Export" offers XLSX and CSV', async ({ page }) => {
+    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    await expect(page.getByText('Export as XLSX')).toBeVisible();
+    await expect(page.getByText('Export as CSV')).toBeVisible();
   });
 
-  test('search input is visible with correct placeholder', async ({ page }) => {
-    await expect(page.locator('input[placeholder="Search guests…"]')).toBeVisible();
-  });
-
-  test('grid view button is visible', async ({ page }) => {
-    await expect(page.locator('button[aria-label="Grid view"]')).toBeVisible();
+  test('List is the default view', async ({ page }) => {
+    await expect(page.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Grid' })).toHaveAttribute('aria-pressed', 'false');
   });
 });
 
 // ── Grid view ──────────────────────────────────────────────────────────────────
 
 test.describe('RSVPs: Grid view', () => {
-  test.beforeEach(async ({ page }) => {
+  test('switching to grid view keeps the guest, the pax and the detail', async ({ page }) => {
     await gotoAuthenticated(page, '/app/rsvps');
-  });
-
-  test('switching to grid view shows guest card', async ({ page }) => {
-    await page.click('button[aria-label="Grid view"]');
-    await expect(page.locator(`text=${MOCK_RSVP.guestName}`).first()).toBeVisible();
-  });
-
-  test('grid view shows pax badge', async ({ page }) => {
-    await page.click('button[aria-label="Grid view"]');
-    await expect(page.locator(`text=${MOCK_RSVP.noOfPax} pax`).first()).toBeVisible();
+    await page.getByRole('button', { name: 'Grid' }).click();
+    const row = page.getByRole('button', { name: new RegExp(MOCK_RSVP.guestName) });
+    await expect(row).toContainText(`${MOCK_RSVP.noOfPax} pax`);
+    await row.click();
+    await expect(page.getByText(MOCK_RSVP.remarks)).toBeVisible();
   });
 });
 
-// ── Search filter ──────────────────────────────────────────────────────────────
+// ── Filters and search ─────────────────────────────────────────────────────────
 
-test.describe('RSVPs: Search filter', () => {
+test.describe('RSVPs: Search and attendance filters', () => {
+  const reply = (id: string, name: string, pax: number) => ({ ...MOCK_RSVP, id, rsvpId: id, rsvpGuid: id, guestName: name, noOfPax: pax });
+
   test.beforeEach(async ({ page }) => {
     await gotoAuthenticated(page, '/app/rsvps');
+    await page.route('**/__mock_api__/**', (route) =>
+      /\/rsvp\/GetRsvp\/List\//i.test(route.request().url())
+        ? route.fulfill({ status: 200, json: { isSuccess: true, data: [reply('a', 'Tan Coming', 2), reply('b', 'Tan Away', 0), reply('c', 'Lee Coming', 3)] } })
+        : route.fallback());
+    await page.reload();
+    await page.waitForLoadState('networkidle');
   });
 
-  test('search by guest name shows matching RSVP', async ({ page }) => {
-    await page.fill('input[placeholder="Search guests…"]', MOCK_RSVP.guestName);
-    await expect(page.locator(`text=${MOCK_RSVP.guestName}`).first()).toBeVisible();
+  const rows = (page: Page) => page.locator('li button[aria-expanded]');
+
+  test('a decline reads "Declined", never "0 pax", and adds no people', async ({ page }) => {
+    await expect(page.getByRole('button', { name: /Tan Away/ })).toContainText('Declined');
+    await expect(page.locator('body')).not.toContainText(/\b0 pax/);
+    await expect(page.locator('[data-tour="rsvps-stats"] .st-metrics > div')).toContainText(['3Replies', '5People coming', '1Declined']);
   });
 
-  test('search with no match shows "No RSVPs match your search."', async ({ page }) => {
-    await page.fill('input[placeholder="Search guests…"]', 'zzz_no_match_999');
-    await expect(page.locator('text=No RSVPs match your search.')).toBeVisible();
+  test('Coming and Declined work together with search', async ({ page }) => {
+    const filters = page.getByRole('group', { name: 'Attendance' });
+    await page.getByPlaceholder('Search by name').fill('tan');
+    await expect(rows(page)).toHaveCount(2);
+    await filters.getByRole('button', { name: 'Coming' }).click();
+    await expect(rows(page)).toContainText(['Tan Coming']);
+    await expect(rows(page)).toHaveCount(1);
+    await filters.getByRole('button', { name: 'Declined' }).click();
+    await expect(rows(page)).toContainText(['Tan Away']);
+    await filters.getByRole('button', { name: 'All' }).click();
+    await expect(rows(page)).toHaveCount(2);
+  });
+
+  test('no match offers to clear the filters', async ({ page }) => {
+    await page.getByPlaceholder('Search by name').fill('zzz_no_match_999');
+    await expect(page.getByRole('heading', { name: 'No matches' })).toBeVisible();
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await expect(rows(page)).toHaveCount(3);
   });
 });
 
@@ -140,9 +145,10 @@ test.describe('RSVPs: New RSVP modal', () => {
 test.describe('RSVPs: Edit modal', () => {
   test.beforeEach(async ({ page }) => {
     await gotoAuthenticated(page, '/app/rsvps');
+    await page.getByRole('button', { name: new RegExp(MOCK_RSVP.guestName) }).click();
   });
 
-  test('"Edit" button is visible on each RSVP row', async ({ page }) => {
+  test('"Edit RSVP" is inside an opened row', async ({ page }) => {
     await expect(page.locator('button:has-text("Edit")').first()).toBeVisible();
   });
 
@@ -155,28 +161,29 @@ test.describe('RSVPs: Edit modal', () => {
 test.describe('RSVPs: Delete modal', () => {
   test.beforeEach(async ({ page }) => {
     await gotoAuthenticated(page, '/app/rsvps');
+    await page.getByRole('button', { name: new RegExp(MOCK_RSVP.guestName) }).click();
   });
 
-  test('"Delete" button is visible on each RSVP row', async ({ page }) => {
-    await expect(page.locator('button:has-text("Delete")').first()).toBeVisible();
+  test('"Delete RSVP" is inside an opened row', async ({ page }) => {
+    await expect(page.getByRole('button', { name: 'Delete RSVP' }).first()).toBeVisible();
   });
 
   test('clicking "Delete" opens confirmation modal', async ({ page }) => {
-    await page.locator('button:has-text("Delete")').first().click();
-    await expect(page.locator('text=Delete RSVP?')).toBeVisible({ timeout: 3000 });
+    await page.getByRole('button', { name: 'Delete RSVP' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Delete RSVP?' })).toBeVisible({ timeout: 3000 });
   });
 
   test('confirmation modal shows guest name', async ({ page }) => {
-    await page.locator('button:has-text("Delete")').first().click();
-    await expect(page.locator('text=Delete RSVP?')).toBeVisible({ timeout: 3000 });
+    await page.getByRole('button', { name: 'Delete RSVP' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Delete RSVP?' })).toBeVisible({ timeout: 3000 });
     await expect(page.locator(`text=${MOCK_RSVP.guestName}`).first()).toBeVisible();
   });
 
   test('"Cancel" closes the delete confirmation modal', async ({ page }) => {
-    await page.locator('button:has-text("Delete")').first().click();
-    await expect(page.locator('text=Delete RSVP?')).toBeVisible({ timeout: 3000 });
+    await page.getByRole('button', { name: 'Delete RSVP' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Delete RSVP?' })).toBeVisible({ timeout: 3000 });
     await page.locator('button:has-text("Cancel")').click();
-    await expect(page.locator('text=Delete RSVP?')).not.toBeVisible({ timeout: 3000 });
+    await expect(page.getByRole('heading', { name: 'Delete RSVP?' })).not.toBeVisible({ timeout: 3000 });
   });
 });
 
@@ -200,18 +207,11 @@ test.describe('RSVPs: Empty state (no RSVPs)', () => {
     await page.waitForLoadState('load');
   });
 
-  test('shows "No RSVPs yet." when list is empty', async ({ page }) => {
-    await expect(page.locator('text=No RSVPs yet.')).toBeVisible();
-  });
-
-  test('Total RSVPs stat shows 0 when empty', async ({ page }) => {
-    const totalCard = page.locator('text=Total RSVPs').locator('../..');
-    await expect(totalCard.locator('text=0')).toBeVisible();
-  });
-
-  test('Total Pax stat shows 0 when empty', async ({ page }) => {
-    const paxCard = page.locator('text=Total Pax').locator('../..');
-    await expect(paxCard.locator('text=0')).toBeVisible();
+  test('shows "No replies yet" with Import, and no zero figures', async ({ page }) => {
+    await expect(page.getByRole('heading', { name: 'No replies yet' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Import' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '+ New RSVP' })).toBeVisible();
+    await expect(page.locator('.st-metrics')).toHaveCount(0);
   });
 });
 
@@ -239,7 +239,7 @@ test.describe('RSVPs: Error state', () => {
 // ── No event state ─────────────────────────────────────────────────────────────
 
 test.describe('RSVPs: No event state', () => {
-  test('shows "No Events to Manage RSVPs" when no event selected', async ({ page }) => {
+  test('shows the no-events state when no event selected', async ({ page }) => {
     await mockApi(page);
     await page.route('**/__mock_api__/**', async route => {
       if (/\/event\//i.test(route.request().url()) && route.request().method() === 'GET') {
@@ -254,6 +254,15 @@ test.describe('RSVPs: No event state', () => {
     });
     await page.goto('/app/rsvps');
     await page.waitForLoadState('load');
-    await expect(page.locator('text=No Events to Manage RSVPs')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('heading', { name: 'No Events Yet' })).toBeVisible({ timeout: 5000 });
   });
+});
+
+test('RSVPs: an open reply does not guess the seat when the guest list failed', async ({ page }) => {
+  await gotoAuthenticated(page, '/app/dashboard');
+  await page.route('**/Guest/ByEvent/**', (route) => route.fulfill({ status: 403, json: { isSuccess: false } }));
+  await page.goto('/app/rsvps');
+  await page.getByRole('button', { name: new RegExp(MOCK_RSVP.guestName) }).click();
+  await expect(page.getByText(/^Coming · \d+ pax$/)).toBeVisible();
+  await expect(page.getByText(/No table yet/)).toHaveCount(0);
 });

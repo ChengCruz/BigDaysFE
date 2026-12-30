@@ -181,9 +181,7 @@ for (const palette of ['rose', 'slate'] as const) {
       // Couple guests summary: seated party is no longer "no table yet".
       await open(page, '/app/guests');
       const stats = page.getByTestId('guest-stats');
-      await expect(stats).toContainText('Seats needed (people)');
-      await expect(stats.locator('xpath=.//*[contains(text(),"Seats needed")]/ancestor::*[self::div][2]')).toContainText('5');
-      await expect(stats.locator('xpath=.//*[contains(text(),"No table yet")]/ancestor::*[self::div][2]')).toContainText('0');
+      await expect(stats.locator('.st-metrics > div')).toContainText(['5Seats needed', '0Without a table']);
       await expect(page.getByText('Table 3').first()).toBeVisible();
       await page.screenshot({
         path: path.join(EVIDENCE, `S01-couple-guests-seated-${palette}-${info.project.name}.png`),
